@@ -198,6 +198,18 @@ enum AnnotatedImage {
     private static let repository = "github.com/smirea/feedback-engine"
     private static let stroke: CGFloat = 1.5
 
+    /// The image export, drawn and encoded off the main thread: encoding a full-length capture took
+    /// over a second, which froze the app while the Share menu waited for it.
+    static func encoded(_ capture: Capture, _ annotations: Annotations, as encoding: ImageEncoding) async -> Data {
+        await Task.detached(priority: .userInitiated) {
+            let image = render(capture, annotations)
+            return switch encoding {
+            case .png: image.pngData() ?? Data()
+            case .jpeg(let compression): image.jpegData(compressionQuality: compression.quality) ?? Data()
+            }
+        }.value
+    }
+
     static func render(_ capture: Capture, _ annotations: Annotations) -> UIImage {
         let environment = environmentText(capture, annotations)
         let environmentHeight = measure(environment, width: column)

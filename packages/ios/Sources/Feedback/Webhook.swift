@@ -57,6 +57,14 @@ enum WebhookContents: Sendable {
     case report
     case saved(image: ImageEncoding?, feedback: Bool)
 
+    /// How the post encodes the image export, or `nil` when it carries none.
+    var imageEncoding: ImageEncoding? {
+        switch self {
+        case .report: .png
+        case .saved(let image, _): image
+        }
+    }
+
     /// `image` encodes the image export, drawn only when the post carries it.
     func files(image: (ImageEncoding) -> Data, report: String, environment: [ContextEntry]) -> [WebhookPost.File] {
         func picture(_ encoding: ImageEncoding) -> WebhookPost.File {

@@ -24,6 +24,7 @@ public enum Feedback {
     private static var providers: [(name: String, value: @MainActor () -> Any)] = []
     private static var state = State.idle
     private static var isPosting = false
+    private static var isExporting = false
 
     /// The webhooks the Share menu lists after its own entries. Choosing one posts the image export
     /// and the JSON export to its `url`, with nothing more to fill in.
@@ -66,7 +67,7 @@ public enum Feedback {
             state = .idle
             return
         }
-        let responder = scene.windows.lazy.compactMap { firstResponder(in: $0) }.first
+        let responder = UIResponder.current
         scene.windows.forEach { $0.endEditing(true) }
 
         let previousKey = scene.keyWindow
@@ -98,11 +99,6 @@ public enum Feedback {
         UIAccessibility.post(notification: .screenChanged, argument: window)
     }
 
-    private static func firstResponder(in view: UIView) -> UIView? {
-        if view.isFirstResponder { return view }
-        return view.subviews.lazy.compactMap { firstResponder(in: $0) }.first
-    }
-
     private static func share(_ session: Session, as target: ShareTarget) {
         guard case .editing(let editing) = state, var presenter = editing.overlay.rootViewController else { return }
         while let presented = presenter.presentedViewController { presenter = presented }
@@ -118,27 +114,38 @@ public enum Feedback {
             edit(SavedWebhooks.shared.all.first { $0.id == id }, session: session)
             return
         }
-        var files: [(name: String, data: Data)] = []
-        var pasteboard: [[String: Any]] = []
-        if target != .data {
-            let png = AnnotatedImage.render(session.capture, session.annotations).pngData() ?? Data()
-            files.append(("feedback.png", png))
-            pasteboard.append([UTType.png.identifier: png])
-        }
-        if target != .image {
-            let json = session.json
-            files.append(("feedback.json", Data(json.utf8)))
-            pasteboard.append([UTType.json.identifier: Data(json.utf8), UTType.utf8PlainText.identifier: json])
-        }
-        let file = try? target == .zip ? zip(files) : write(files[0])
-        let sheet = UIActivityViewController(activityItems: [file ?? files[0].data], applicationActivities: [CopyActivity(items: pasteboard)])
-        sheet.excludedActivityTypes = [.copyToPasteboard]
+        // One export at a time: they write the same `feedback.png` or `feedback.zip` that an open
+        // sheet is sharing.
+        guard !isExporting else { return }
+        isExporting = true
+        let capture = session.capture
+        let annotations = session.annotations
+        let json = target == .image ? nil : session.json
         let items = session.items
-        sheet.completionWithItemsHandler = { _, completed, _, _ in
-            if completed { session.shared.formUnion(items) }
+        Task {
+            defer { isExporting = false }
+            var files: [(name: String, data: Data)] = []
+            var pasteboard: [[String: Any]] = []
+            if target != .data {
+                let png = await AnnotatedImage.encoded(capture, annotations, as: .png)
+                files.append(("feedback.png", png))
+                pasteboard.append([UTType.png.identifier: png])
+            }
+            if let json {
+                files.append(("feedback.json", Data(json.utf8)))
+                pasteboard.append([UTType.json.identifier: Data(json.utf8), UTType.utf8PlainText.identifier: json])
+            }
+            // The editor can close while the image encodes.
+            guard case .editing = state, presenter.viewIfLoaded?.window != nil else { return }
+            let file = try? target == .zip ? zip(files) : write(files[0])
+            let sheet = UIActivityViewController(activityItems: [file ?? files[0].data], applicationActivities: [CopyActivity(items: pasteboard)])
+            sheet.excludedActivityTypes = [.copyToPasteboard]
+            sheet.completionWithItemsHandler = { _, completed, _, _ in
+                if completed { session.shared.formUnion(items) }
+            }
+            sheet.popoverPresentationController?.sourceView = presenter.view
+            presenter.present(sheet, animated: true)
         }
-        sheet.popoverPresentationController?.sourceView = presenter.view
-        presenter.present(sheet, animated: true)
     }
 
     /// Opens the form for a saved webhook, or for a new one with `nil`. A new one is only saved. An
@@ -172,24 +179,21 @@ public enum Feedback {
         isPosting = true
         let items = session.items
         session.toast = Toast(text: "Sending to \(webhook.name)…")
-        let post = earlier ?? WebhookPost(
-            id: UUID().uuidString.lowercased(),
-            title: TaskTitle(session.capture, items: items).placeholder,
-            files: contents.files(
-                image: { encoding in
-                    let image = AnnotatedImage.render(session.capture, session.annotations)
-                    switch encoding {
-                    case .png: return image.pngData() ?? Data()
-                    case .jpeg(let compression): return image.jpegData(compressionQuality: compression.quality) ?? Data()
-                    }
-                },
-                report: session.compactJSON,
-                environment: session.capture.environment
-            )
-        )
+        let capture = session.capture
+        let annotations = session.annotations
+        let report = session.compactJSON
         let started = Date.now
         Task {
             defer { isPosting = false }
+            var image = Data()
+            if earlier == nil, let encoding = contents.imageEncoding {
+                image = await AnnotatedImage.encoded(capture, annotations, as: encoding)
+            }
+            let post = earlier ?? WebhookPost(
+                id: UUID().uuidString.lowercased(),
+                title: TaskTitle(capture, items: items).placeholder,
+                files: contents.files(image: { _ in image }, report: report, environment: capture.environment)
+            )
             var step = "Reading the headers and the query"
             do {
                 let request = try await webhook.request(post)
@@ -268,6 +272,23 @@ public enum Feedback {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         return scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
     }
+}
+
+extension UIResponder {
+    /// The first responder, from UIKit's own lookup. Walking every view of every window to find it
+    /// took seconds on a large SwiftUI screen, with the app frozen.
+    static var current: UIResponder? {
+        FirstResponder.found = nil
+        UIApplication.shared.sendAction(#selector(feedbackReportFirstResponder), to: nil, from: nil, for: nil)
+        return FirstResponder.found
+    }
+
+    @objc private func feedbackReportFirstResponder() { FirstResponder.found = self }
+}
+
+@MainActor
+private enum FirstResponder {
+    static weak var found: UIResponder?
 }
 
 @MainActor
