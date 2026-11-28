@@ -24,6 +24,7 @@ public enum Feedback {
     private static var providers: [(name: String, value: @MainActor () -> Any)] = []
     private static var state = State.idle
     private static var isPosting = false
+    private static var isExporting = false
 
     /// The webhooks the Share menu lists after its own entries. Choosing one posts the image export
     /// and the JSON export to its `url`, with nothing more to fill in.
@@ -113,11 +114,16 @@ public enum Feedback {
             edit(SavedWebhooks.shared.all.first { $0.id == id }, session: session)
             return
         }
+        // One export at a time: they write the same `feedback.png` or `feedback.zip` that an open
+        // sheet is sharing.
+        guard !isExporting else { return }
+        isExporting = true
         let capture = session.capture
         let annotations = session.annotations
         let json = target == .image ? nil : session.json
         let items = session.items
         Task {
+            defer { isExporting = false }
             var files: [(name: String, data: Data)] = []
             var pasteboard: [[String: Any]] = []
             if target != .data {
