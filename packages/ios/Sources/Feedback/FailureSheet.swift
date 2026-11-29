@@ -2,14 +2,15 @@
 import SwiftUI
 import UIKit
 
-/// Why a post failed, in full, with **Retry**. A post that lands shows only a toast.
+/// Why a post failed, in full, with **Retry** when trying again can help. A post that lands shows
+/// only a toast.
 struct FailureSheet: View {
     let name: String
     let problem: Problem
-    let retry: () -> Void
+    let retry: (() -> Void)?
     let close: () -> Void
 
-    static func controller(name: String, problem: Problem, retry: @escaping () -> Void) -> UIViewController {
+    static func controller(name: String, problem: Problem, retry: (() -> Void)?) -> UIViewController {
         let host = UIHostingController<FailureSheet?>(rootView: nil)
         host.rootView = FailureSheet(name: name, problem: problem, retry: retry) { [weak host] in host?.dismiss(animated: true) }
         host.overrideUserInterfaceStyle = .dark
@@ -27,11 +28,13 @@ struct FailureSheet: View {
             .navigationTitle(name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: close) }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Retry") {
-                        close()
-                        retry()
+                ToolbarItem(placement: .cancellationAction) { Button(retry == nil ? "Close" : "Cancel", action: close) }
+                if let retry {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Retry") {
+                            close()
+                            retry()
+                        }
                     }
                 }
             }

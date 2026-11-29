@@ -6,7 +6,7 @@ import UIKit
 import UniformTypeIdentifiers
 
 /// Posts feedback to ProcrastiMate as one task: the image export as a task image, the JSON export as a
-/// `feedback.json` attachment. Uses ProcrastiMate's agent API (`POST /api/tasks`, `PATCH /api/tasks`) and image upload
+/// `feedback.json` attachment, and each of the app's own files as an attachment of its own. Uses ProcrastiMate's agent API (`POST /api/tasks`, `PATCH /api/tasks`) and image upload
 /// (`PUT /api/images`).
 enum Procrastimate {
     /// ProcrastiMate keeps its session here while it is signed in, for the team's other apps.
@@ -16,8 +16,10 @@ enum Procrastimate {
     /// so an app outside the team never shows an entry that cannot work. A signed-out ProcrastiMate still counts:
     /// the picker says to sign in.
     static var isAvailable: Bool { Client.session().status != errSecMissingEntitlement }
-    /// ProcrastiMate's `FILE_PART_BYTES` and `FILE_MAX_BYTES` (`shared/images.ts`).
-    static let fileMaxBytes = 16 * 1024 * 1024
+    /// ProcrastiMate's `FILE_PART_BYTES` and `FILE_MAX_BYTES` (`shared/images.ts`): a file up to the
+    /// first goes up in one request, and a longer one in parts of that length.
+    static let filePartBytes = 16 * 1024 * 1024
+    static let fileMaxBytes = 2_000_000_000
 
     struct Project: Codable, Identifiable, Hashable, Sendable {
         let id: String
@@ -112,7 +114,7 @@ enum Procrastimate {
         case server(status: Int, message: String?)
         case unreadable
         case imageTooLarge
-        case reportTooLarge
+        case fileTooLarge(String)
 
         var errorDescription: String? {
             switch self {
@@ -120,7 +122,7 @@ enum Procrastimate {
             case .server(let status, let message): message.map { "ProcrastiMate: \($0)" } ?? "ProcrastiMate answered \(status)."
             case .unreadable: "ProcrastiMate sent a response Feedback could not read."
             case .imageTooLarge: "The image could not be made small enough to upload."
-            case .reportTooLarge: "The JSON report is over the 16 MB ProcrastiMate takes in one upload."
+            case .fileTooLarge(let name): "\(name) is over the \(Procrastimate.fileMaxBytes / 1_000_000_000) GB ProcrastiMate keeps as one attachment."
             }
         }
     }
@@ -181,6 +183,28 @@ enum Procrastimate {
                 query["type"] = file.type
             }
             _ = try await send("PUT", "api/images", query: query, body: data, type: type)
+        }
+
+        /// Stores a file whole, or past `filePartBytes` as a multipart upload, as ProcrastiMate's own
+        /// clients do. A retry begins the upload again: the server answers `upload: null` once the
+        /// file is stored, and drops a second completion of the same id.
+        func putFile(id: String, data: Data, name: String, type: String) async throws {
+            guard data.count > Procrastimate.filePartBytes else {
+                return try await put(id: id, key: "file", data: data, type: "application/octet-stream", file: (name, type))
+            }
+            struct Begun: Decodable { let upload: String? }
+            struct Part: Decodable { let etag: String }
+            struct Completion: Encodable { let parts: [String] }
+            let query = ["id": id, "size": "file", "name": name, "type": type]
+            let begun: Begun = try decode(await send("POST", "api/images", query: query))
+            guard let upload = begun.upload else { return }
+            var etags: [String] = []
+            for (index, start) in stride(from: 0, to: data.count, by: Procrastimate.filePartBytes).enumerated() {
+                let bytes = data.subdata(in: start..<min(start + Procrastimate.filePartBytes, data.count))
+                let part: Part = try decode(await send("PUT", "api/images", query: query.merging(["upload": upload, "part": "\(index + 1)"]) { $1 }, body: bytes, type: "application/octet-stream"))
+                etags.append(part.etag)
+            }
+            _ = try await send("POST", "api/images", query: query.merging(["upload": upload]) { $1 }, json: Completion(parts: etags))
         }
 
         /// Creates the task with its attachments in one write. The id is the client's, so a retry
@@ -436,13 +460,16 @@ struct ProcrastimateSheet: View {
         let title = title
         let naming = title == taskTitle.placeholder ? taskTitle : nil
         let report = Data(session.compactJSON.utf8)
+        // A task's file attachment has bytes, so an empty file of the app's has nothing to attach.
+        let files = session.files.filter { !$0.data.isEmpty }.map { (attachment: Procrastimate.Attachment(id: UUID().uuidString.lowercased(), name: $0.name, type: $0.type, bytes: $0.data.count), data: $0.data) }
         let environment = environment
         let image = AnnotatedImage.render(session.capture, session.annotations).cgImage
         Task {
             var step = "Reading ProcrastiMate's session"
             do {
                 _ = try Procrastimate.Client()
-                guard report.count <= Procrastimate.fileMaxBytes else { throw Procrastimate.Failure.reportTooLarge }
+                if report.count > Procrastimate.fileMaxBytes { throw Procrastimate.Failure.fileTooLarge("feedback.json") }
+                if let large = files.first(where: { $0.data.count > Procrastimate.fileMaxBytes }) { throw Procrastimate.Failure.fileTooLarge(large.attachment.name ?? "") }
                 guard let image else { throw Procrastimate.Failure.imageTooLarge }
                 step = "Encoding the image"
                 let encoded = try await Task.detached(priority: .userInitiated) { try Procrastimate.TaskImage(image) }.value
@@ -455,14 +482,15 @@ struct ProcrastimateSheet: View {
                     destination: destination,
                     image: .init(id: encoded.id, width: encoded.width, height: encoded.height),
                     report: .init(id: UUID().uuidString.lowercased(), name: "feedback.json", type: "application/json", bytes: report.count),
+                    files: files.map(\.attachment),
                     createdAt: .now,
                     context: [
                         .init(label: "Place", value: [project.map { "\($0.name) (\($0.id))" } ?? "Inbox", section.map { "\($0.name) (\($0.id))" }].compactMap { $0 }.joined(separator: " / ")),
                         .init(label: "Image", value: "\(image.width) × \(image.height) px, sent as \(encoded.width) × \(encoded.height) JPEG of \(encoded.full.count) bytes, thumbnail \(encoded.thumb.count) bytes"),
                         .init(label: "Report", value: "\(report.count) bytes"),
-                    ] + environment
+                    ] + files.map { .init(label: $0.attachment.name ?? "", value: "\($0.data.count) bytes") } + environment
                 )
-                try outbox.add(post, full: encoded.full, thumb: encoded.thumb, report: report)
+                try await outbox.add(post, full: encoded.full, thumb: encoded.thumb, report: report, files: files)
                 Procrastimate.lastProject = project?.id
                 session.shared.formUnion(items)
                 session.toast = Toast(text: "Sending to \(destination) in ProcrastiMate…")

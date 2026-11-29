@@ -2,12 +2,12 @@ import Foundation
 import Observation
 import SwiftUI
 
-enum Priority: String, CaseIterable, Identifiable {
+enum Priority: String, CaseIterable, Identifiable, Codable {
     case none, low, medium, high
     var id: Self { self }
 }
 
-enum ListColor: String, CaseIterable {
+enum ListColor: String, CaseIterable, Codable {
     case blue, green, orange, purple
 
     var color: Color {
@@ -20,7 +20,7 @@ enum ListColor: String, CaseIterable {
     }
 }
 
-struct TodoItem: Identifiable, Hashable {
+struct TodoItem: Identifiable, Hashable, Codable {
     let id: UUID
     var title: String
     var notes = ""
@@ -29,7 +29,7 @@ struct TodoItem: Identifiable, Hashable {
     var priority = Priority.none
 }
 
-struct TodoList: Identifiable, Hashable {
+struct TodoList: Identifiable, Hashable, Codable {
     let id: UUID
     var name: String
     var symbol: String

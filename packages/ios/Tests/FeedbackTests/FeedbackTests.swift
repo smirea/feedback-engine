@@ -916,14 +916,17 @@ private struct Fixture: Decodable {
     #expect(Problem.request("GET", url, status: nil, body: nil, error: URLError(.timedOut)).retryable)
 }
 
-@MainActor @Test func aWebhookPostIsOneMultipartRequestWithTheFieldsAndBothFiles() async throws {
+@MainActor @Test func aWebhookPostIsOneMultipartRequestWithTheFieldsBothExportsAndTheAppsFiles() async throws {
     let webhook = FeedbackWebhook(
         name: "GitHub Issue",
         url: URL(string: "https://hooks.example.com/feedback?repo=todo&labels=old")!,
         headers: ["Authorization": "Bearer key"],
         query: ["labels": "feedback", "app": "Todo"]
     )
-    let files = WebhookContents.report.files(image: { _ in Data("PNG".utf8) }, report: #"{"items":[]}"#, environment: [])
+    let files = WebhookContents.report.files(
+        image: { _ in Data("PNG".utf8) }, report: #"{"items":[]}"#, environment: [],
+        appFiles: [AppFile(name: "store.json", type: "application/json", data: Data(#"{"lists":[]}"#.utf8))]
+    )
     let post = WebhookPost(id: "post-1", title: "Lists Feedback: 1 change", files: files)
     let request = try await webhook.request(post, boundary: "B")
 
@@ -950,6 +953,11 @@ private struct Fixture: Decodable {
         "Content-Type: application/json",
         "",
         #"{"items":[]}"#,
+        "--B",
+        #"Content-Disposition: form-data; name="file"; filename="store.json""#,
+        "Content-Type: application/json",
+        "",
+        #"{"lists":[]}"#,
         "--B--",
         "",
     ].joined(separator: "\r\n"))
@@ -1001,7 +1009,7 @@ private struct Fixture: Decodable {
     #expect(tooLarge?.retryable == false)
 }
 
-@Test func aSavedWebhookSendsWhatItWasSavedWithAndTheDeviceAfterIt() {
+@Test func aSavedWebhookSendsWhatItWasSavedWithTheAppsFilesOnlyWithTheJSONAndTheDeviceAfterIt() {
     let environment = [
         ContextEntry(name: "App", value: "Todo"),
         ContextEntry(name: "Location", value: "Lists › Groceries"),
@@ -1009,14 +1017,18 @@ private struct Fixture: Decodable {
     ]
     var drawn: [ImageEncoding] = []
     func files(_ contents: WebhookContents) -> [String] {
-        contents.files(image: { drawn.append($0); return Data("IMG".utf8) }, report: "{}", environment: environment).map { "\($0.part) \($0.name) \($0.type)" }
+        contents.files(
+            image: { drawn.append($0); return Data("IMG".utf8) }, report: "{}", environment: environment,
+            appFiles: [AppFile(name: "log.txt", type: "text/plain", data: Data("started".utf8))]
+        ).map { "\($0.part) \($0.name) \($0.type)" }
     }
 
     #expect(files(.saved(image: .jpeg(.high), feedback: false)) == ["image feedback.jpg image/jpeg", "device device.json application/json"])
-    #expect(files(.saved(image: nil, feedback: true)) == ["feedback feedback.json application/json", "device device.json application/json"])
+    #expect(files(.saved(image: nil, feedback: true)) == ["feedback feedback.json application/json", "file log.txt text/plain", "device device.json application/json"])
     #expect(files(.saved(image: .png, feedback: true)) == [
         "image feedback.png image/png",
         "feedback feedback.json application/json",
+        "file log.txt text/plain",
         "device device.json application/json",
     ])
     #expect(drawn == [.jpeg(.high), .png])
@@ -1076,4 +1088,35 @@ private struct Fixture: Decodable {
     #expect(SavedWebhooks(defaults: defaults).all == [renamed, second])
     store.delete(id: "w1")
     #expect(SavedWebhooks(defaults: defaults).all == [second])
+}
+
+@MainActor @Test func anAppsFileThatThrowsOrIsNilIsLeftOutAndOnlyTheOneThatThrowsIsNamed() async {
+    struct Broken: Error {}
+    let (files, failures) = await AppFiles.make([
+        FeedbackFile(name: "store.json") { Data(#"{"month":11}"#.utf8) },
+        FeedbackFile(name: "lobby.json") { nil },
+        FeedbackFile(name: "broken.json") { throw Broken() },
+        FeedbackFile(name: "shot.webp", type: "image/webp") {
+            await Task.yield()
+            return Data("RIFF".utf8)
+        },
+    ])
+    #expect(files == [
+        AppFile(name: "store.json", type: "application/json", data: Data(#"{"month":11}"#.utf8)),
+        AppFile(name: "shot.webp", type: "image/webp", data: Data("RIFF".utf8)),
+    ])
+    #expect(failures.map(\.name) == ["broken.json"])
+}
+
+@Test func aFileNameThatWouldCollideInAZipFailsWhereTheAppSetsIt() {
+    let data: @MainActor () async throws -> Data? = { Data() }
+    #expect(throws: AppFiles.Invalid.reserved("feedback.json")) { try AppFiles.check([FeedbackFile(name: "feedback.json", data: data)]) }
+    #expect(throws: AppFiles.Invalid.name("a/b.json")) { try AppFiles.check([FeedbackFile(name: "a/b.json", data: data)]) }
+    #expect(throws: AppFiles.Invalid.repeated("store.json")) {
+        try AppFiles.check([FeedbackFile(name: "store.json", data: data), FeedbackFile(name: "store.json", data: data)])
+    }
+}
+
+@Test func aFileNameInAWebhookPostIsEscapedAsABrowsersFormDataEscapesIt() {
+    #expect(FeedbackWebhook.escaped("say \"hi\"\r\n.txt") == "say %22hi%22%0D%0A.txt")
 }

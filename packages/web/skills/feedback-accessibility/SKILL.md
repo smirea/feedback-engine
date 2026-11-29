@@ -219,6 +219,24 @@ setupFeedbackEngine({
 - Give `files` the formats the app already loads, such as its save file, so the person who reads the report can open the same state. Don't invent a format for feedback.
 - A file whose `data` throws or takes longer than 10 seconds is left out and named in a red toast in the editor. The rest of the export still goes.
 
+## State to reproduce a report (iOS)
+
+The same rules hold in SwiftUI. Set both at launch, beside `Feedback.enable()`:
+
+```swift
+// `label: value` lines under the image's title, in this order, and the first `environment` entries of feedback.json.
+Feedback.metadata = { ["Signed in as": store.user?.email ?? "nobody", "Plan": store.plan.rawValue] }
+// Files in every export but the image: Data, Image + Data, ProcrastiMate, and webhooks.
+Feedback.files = [
+    FeedbackFile(name: "store.json") { try JSONEncoder().encode(store.snapshot) },
+    FeedbackFile(name: "log.txt") { Data(log.joined(separator: "\n").utf8) },
+    FeedbackFile(name: "draft.json") { try editor?.draft.map { try JSONEncoder().encode($0) } }, // nil leaves the file out
+]
+```
+
+- Each closure runs on the main actor when the capture is taken. Read the state there, and encode a large one in a detached task so the app stays responsive.
+- A name that repeats, or is `feedback.json`, `feedback.png`, or `feedback.jpg`, stops the app where it sets the list.
+
 ## Replay every tap
 
 `scripts/taps.js`, in this skill's folder, reads a `feedback.json` from any package. It is plain JavaScript, so `node` or `bun` runs it. In a web app it ships with the package:

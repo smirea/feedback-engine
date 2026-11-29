@@ -25,6 +25,8 @@ struct TodoDemoApp: App {
             ]
         }
         Feedback.context("TodoStore") { store }
+        Feedback.metadata = { ["Lists": "\(store.lists.count)"] }
+        Feedback.files = [FeedbackFile(name: "store.json") { try JSONEncoder().encode(["lists": store.lists]) }]
     }
 
     var body: some Scene {

@@ -4,8 +4,9 @@ import Network
 import Observation
 import UIKit
 
-/// A ProcrastiMate post waiting to land. Its folder holds the bytes: `full.jpg`, `thumb.jpg`, and
-/// `feedback.json`.
+/// A ProcrastiMate post waiting to land. Its folder holds the bytes: `full.jpg`, `thumb.jpg`,
+/// `feedback.json`, and each of the app's files as `files/<attachment id>`, since the app picks
+/// their names.
 struct PendingPost: Codable, Identifiable, Equatable, Sendable {
     /// The task's own id, made here, so every retry names the same task.
     let id: String
@@ -18,6 +19,8 @@ struct PendingPost: Codable, Identifiable, Equatable, Sendable {
     let destination: String
     let image: Procrastimate.Attachment
     let report: Procrastimate.Attachment
+    /// Optional so a post queued by a version without app files still decodes after an update.
+    var files: [Procrastimate.Attachment]?
     let createdAt: Date
     /// Facts about the capture that go into a failure's details.
     let context: [Problem.Fact]
@@ -78,14 +81,20 @@ final class Outbox {
         drain()
     }
 
-    func add(_ post: PendingPost, full: Data, thumb: Data, report: Data) throws {
+    func add(_ post: PendingPost, full: Data, thumb: Data, report: Data, files: [(attachment: Procrastimate.Attachment, data: Data)]) async throws {
         start()
         let folder = folder(post.id)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try full.write(to: folder.appending(path: "full.jpg"))
-        try thumb.write(to: folder.appending(path: "thumb.jpg"))
-        try report.write(to: folder.appending(path: "feedback.json"))
-        try save(post)
+        let saved = post
+        // The app's files can be large, so they are written off the main thread.
+        try await Task.detached(priority: .userInitiated) {
+            let manager = FileManager.default
+            try manager.createDirectory(at: folder.appending(path: "files"), withIntermediateDirectories: true)
+            try full.write(to: folder.appending(path: "full.jpg"))
+            try thumb.write(to: folder.appending(path: "thumb.jpg"))
+            try report.write(to: folder.appending(path: "feedback.json"))
+            for file in files { try file.data.write(to: folder.appending(path: "files/\(file.attachment.id)")) }
+            try JSONEncoder().encode(saved).write(to: folder.appending(path: "post.json"), options: .atomic)
+        }.value
         posts.append(post)
         drain()
     }
@@ -193,21 +202,26 @@ final class Outbox {
     /// Uploads what the server does not have yet, then creates the task.
     private func create(_ post: PendingPost, client: Procrastimate.Client, step: inout String) async throws {
         let folder = folder(post.id)
-        let report = try Data(contentsOf: folder.appending(path: "feedback.json"))
-        let uploads: [(key: String, id: String, name: String, type: String, file: (name: String, type: String)?, data: () throws -> Data)] = [
-            (key: "full", id: post.image.id, name: "the image", type: "image/jpeg", file: nil, data: { try Data(contentsOf: folder.appending(path: "full.jpg")) }),
-            (key: "thumb", id: post.image.id, name: "the thumbnail", type: "image/jpeg", file: nil, data: { try Data(contentsOf: folder.appending(path: "thumb.jpg")) }),
-            (key: "file", id: post.report.id, name: "feedback.json", type: "application/octet-stream", file: (post.report.name ?? "feedback.json", post.report.type ?? "application/json"), data: { report }),
-        ]
+        let files: [(attachment: Procrastimate.Attachment, path: String)] = [(post.report, "feedback.json")] + (post.files ?? []).map { ($0, "files/\($0.id)") }
+        let uploads: [(key: String, id: String, name: String, path: String, file: Procrastimate.Attachment?)] = [
+            (key: "full", id: post.image.id, name: "the image", path: "full.jpg", file: nil),
+            (key: "thumb", id: post.image.id, name: "the thumbnail", path: "thumb.jpg", file: nil),
+        ] + files.map { (key: "file", id: $0.attachment.id, name: $0.attachment.name ?? "a file", path: $0.path, file: $0.attachment) }
         for upload in uploads where !(posts.first { $0.id == post.id }?.uploaded.contains("\(upload.id)/\(upload.key)") ?? false) {
             step = "Uploading \(upload.name)"
             sending = (post.id, step)
-            try await client.put(id: upload.id, key: upload.key, data: upload.data(), type: upload.type, file: upload.file)
+            let url = folder.appending(path: upload.path)
+            let data = try await Task.detached(priority: .userInitiated) { try Data(contentsOf: url) }.value
+            if let file = upload.file {
+                try await client.putFile(id: upload.id, data: data, name: file.name ?? "", type: file.type ?? "application/octet-stream")
+            } else {
+                try await client.put(id: upload.id, key: upload.key, data: data, type: "image/jpeg")
+            }
             update(post.id) { $0.uploaded.insert("\(upload.id)/\(upload.key)") }
         }
         step = "Creating the task"
         sending = (post.id, step)
-        try await client.create(id: post.id, title: post.title, suggestion: post.naming, place: post.place, attachments: [post.image, post.report])
+        try await client.create(id: post.id, title: post.title, suggestion: post.naming, place: post.place, attachments: [post.image, post.report] + (post.files ?? []))
     }
 
     private func update(_ id: String, _ change: (inout PendingPost) -> Void) {

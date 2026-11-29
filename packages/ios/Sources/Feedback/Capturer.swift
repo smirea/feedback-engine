@@ -22,7 +22,7 @@ enum Capturer {
     /// with a scrolling list is read again at every scroll step of a full-length capture.
     /// Everything is in the coordinates of the app's main window, which on iPad may be smaller
     /// than the screen.
-    static func capture(scene: UIWindowScene, context: [ContextEntry]) async -> Capture? {
+    static func capture(scene: UIWindowScene, context: [ContextEntry], metadata: [ContextEntry] = []) async -> Capture? {
         let windows = scene.windows
             .filter { !$0.isHidden && $0.alpha > 0 && !isSystemWindow($0) }
             .sorted { $0.windowLevel.rawValue < $1.windowLevel.rawValue }
@@ -62,7 +62,7 @@ enum Capturer {
             for window in windows { window.drawHierarchy(in: window.convert(window.bounds, to: space), afterScreenUpdates: false) }
             if let keyboard { drawKeyboard(in: keyboard, context: context.cgContext, traits: reference.traitCollection) }
         }
-        let environment = environment(window: reference, scene: scene, navigation: navigation)
+        let environment = environment(window: reference, scene: scene, navigation: navigation, metadata: metadata)
 
         // The topmost layer scrolls and the screen under a sheet stays put, like the bars. Only a sheet
         // expanded edge to edge down to the bottom can grow: one at a smaller detent floats over the
@@ -548,7 +548,8 @@ enum Capturer {
         return (tab, titles ?? [])
     }
 
-    private static func environment(window: UIWindow, scene: UIWindowScene, navigation: [String]) -> [ContextEntry] {
+    /// `App`, then the app's own metadata, then what the platform records, as on the web.
+    private static func environment(window: UIWindow, scene: UIWindowScene, navigation: [String], metadata: [ContextEntry]) -> [ContextEntry] {
         let info = Bundle.main.infoDictionary ?? [:]
         let name = info["CFBundleDisplayName"] as? String ?? info["CFBundleName"] as? String ?? "App"
         let version = info["CFBundleShortVersionString"] as? String ?? "?"
@@ -563,6 +564,7 @@ enum Capturer {
             ContextEntry(name: "Captured", value: Date.now.formatted(.iso8601.year().month().day().time(includingFractionalSeconds: false).timeZone(separator: .omitted))),
         ]
         if !navigation.isEmpty { entries.insert(ContextEntry(name: "Location", value: navigation.joined(separator: " › ")), at: 1) }
+        entries.insert(contentsOf: metadata, at: 1)
         return entries
     }
 
