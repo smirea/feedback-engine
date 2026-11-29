@@ -1116,3 +1116,7 @@ private struct Fixture: Decodable {
         try AppFiles.check([FeedbackFile(name: "store.json", data: data), FeedbackFile(name: "store.json", data: data)])
     }
 }
+
+@Test func aFileNameInAWebhookPostIsEscapedAsABrowsersFormDataEscapesIt() {
+    #expect(FeedbackWebhook.escaped("say \"hi\"\r\n.txt") == "say %22hi%22%0D%0A.txt")
+}

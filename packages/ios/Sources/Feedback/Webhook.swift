@@ -119,11 +119,17 @@ extension FeedbackWebhook {
         return request
     }
 
+    /// An app names its own files, so a name is escaped as a browser's `FormData` escapes it, and
+    /// a quote or a line break cannot end the header early.
+    static func escaped(_ name: String) -> String {
+        name.replacingOccurrences(of: "\"", with: "%22").replacingOccurrences(of: "\r", with: "%0D").replacingOccurrences(of: "\n", with: "%0A")
+    }
+
     private static func body(_ post: WebhookPost, boundary: String) -> Data {
         var body = Data()
         func part(_ name: String, file: (name: String, type: String)? = nil, _ data: Data) {
             var head = "--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\""
-            if let file { head += "; filename=\"\(file.name)\"\r\nContent-Type: \(file.type)" }
+            if let file { head += "; filename=\"\(escaped(file.name))\"\r\nContent-Type: \(file.type)" }
             body += Data("\(head)\r\n\r\n".utf8) + data + Data("\r\n".utf8)
         }
         part("id", Data(post.id.utf8))
