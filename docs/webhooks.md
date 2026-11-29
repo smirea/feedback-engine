@@ -176,7 +176,7 @@ Every platform sends the same request: one `POST` to `url`, with `query` in its 
 | `title`  | text                                           | The screen's name, `Feedback`, and the item count, such as `Lists Feedback: 2 changes`.                                                                            |
 | `image`  | file `feedback.png`, `image/png`               | The [image export](../spec/report.md#image-export).                                                                                                                |
 | `report` | file `feedback.json`, `application/json`       | The [JSON export](../spec/report.md#json-export), minified.                                                                                                        |
-| `file`   | one part per file, under its own name and type | The app's own [`files`](../packages/web/README.md#attach-state-to-reproduce-a-report), in their order, when it adds any. Read them with `formData.getAll('file')`. |
+| `file`   | one part per file, under its own name and type | The app's own files ([web](../packages/web/README.md#attach-state-to-reproduce-a-report), [iOS](../README.md#turn-it-on)), in their order, when it adds any. Read them with `formData.getAll('file')`. |
 
 The same request from a shell, to try a server without an app:
 
