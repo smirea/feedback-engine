@@ -82,18 +82,18 @@ public enum Feedback {
         // main actor once the screenshot is taken, at the capture's first wait.
         let made = Task { await AppFiles.make(files) }
         let context = providers.map { ContextEntry(name: $0.name, value: Describer.describe($0.value(), limit: 8000)) }
-        let metadata = (metadata?() ?? [:]).map { ContextEntry(name: $0.key, value: $0.value) }
-        guard let capture = await Capturer.capture(scene: scene, context: context, metadata: metadata) else {
+        let lines = (metadata?() ?? [:]).map { ContextEntry(name: $0.key, value: $0.value) }
+        guard let capture = await Capturer.capture(scene: scene, context: context, metadata: lines) else {
             made.cancel()
             state = .idle
             return
         }
-        let (files, failures) = await made.value
+        let (appFiles, failures) = await made.value
         let responder = UIResponder.current
         scene.windows.forEach { $0.endEditing(true) }
 
         let previousKey = scene.keyWindow
-        let session = Session(capture: capture, files: files)
+        let session = Session(capture: capture, files: appFiles)
         if let first = failures.first {
             let problem = Problem(first.error).with(before: [.init(label: "File", value: first.name)])
             session.toast = Toast(text: "Couldn’t attach \(failures.map(\.name).joined(separator: ", "))", failure: .init(problem: problem))
