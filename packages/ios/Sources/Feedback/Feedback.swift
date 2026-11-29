@@ -26,9 +26,25 @@ public enum Feedback {
     private static var isPosting = false
     private static var isExporting = false
 
-    /// The webhooks the Share menu lists after its own entries. Choosing one posts the image export
-    /// and the JSON export to its `url`, with nothing more to fill in.
+    /// The webhooks the Share menu lists after its own entries. Choosing one posts the image export,
+    /// the JSON export, and the app's `files` to its `url`, with nothing more to fill in.
     public static var webhooks: [FeedbackWebhook] = []
+
+    /// The app's own files, such as its saved state, in every export but the image: Data, Image +
+    /// Data, ProcrastiMate, and webhooks. Each `data` runs when a capture is taken, so the files
+    /// match the screenshot. A file whose `data` throws, or takes longer than 10 seconds, is left
+    /// out, and the editor names it in a red toast. A name that repeats or is one of Feedback's own,
+    /// `feedback.json`, `feedback.png`, and `feedback.jpg`, stops the app here.
+    public static var files: [FeedbackFile] = [] {
+        didSet {
+            do { try AppFiles.check(files) } catch { preconditionFailure(error.localizedDescription) }
+        }
+    }
+
+    /// Lines the image export prints under its title, as `label: value`, in this order, such as
+    /// `["Signed in as": user.email]`. They are the first entries of the JSON export's
+    /// `environment`, after `App`. Runs when a capture is taken.
+    public static var metadata: (@MainActor () -> KeyValuePairs<String, String>)?
 
     /// The Share menu entries that also get a button beside Share, by name, in this order:
     /// `"ProcrastiMate"` or a webhook's `name`. A name the menu does not list is skipped. When `nil`,
@@ -62,16 +78,26 @@ public enum Feedback {
     }
 
     private static func open(in scene: UIWindowScene) async {
+        // Started first, so each file is made at the moment of the capture. Its function gets the
+        // main actor once the screenshot is taken, at the capture's first wait.
+        let made = Task { await AppFiles.make(files) }
         let context = providers.map { ContextEntry(name: $0.name, value: Describer.describe($0.value(), limit: 8000)) }
-        guard let capture = await Capturer.capture(scene: scene, context: context) else {
+        let metadata = (metadata?() ?? [:]).map { ContextEntry(name: $0.key, value: $0.value) }
+        guard let capture = await Capturer.capture(scene: scene, context: context, metadata: metadata) else {
+            made.cancel()
             state = .idle
             return
         }
+        let (files, failures) = await made.value
         let responder = UIResponder.current
         scene.windows.forEach { $0.endEditing(true) }
 
         let previousKey = scene.keyWindow
-        let session = Session(capture: capture)
+        let session = Session(capture: capture, files: files)
+        if let first = failures.first {
+            let problem = Problem(first.error).with(before: [.init(label: "File", value: first.name)])
+            session.toast = Toast(text: "Couldn’t attach \(failures.map(\.name).joined(separator: ", "))", failure: .init(problem: problem))
+        }
         let window = UIWindow(windowScene: scene)
         window.windowLevel = .alert + 1
         window.rootViewController = UIHostingController(rootView: EditorView(session: session, dismiss: dismiss, share: { share(session, as: $0) }, newWebhook: { edit(nil, session: session) }, showFailure: { show($0, session: session) }))
@@ -121,6 +147,7 @@ public enum Feedback {
         let capture = session.capture
         let annotations = session.annotations
         let json = target == .image ? nil : session.json
+        let appFiles = target == .image ? [] : session.files
         let items = session.items
         Task {
             defer { isExporting = false }
@@ -135,9 +162,13 @@ public enum Feedback {
                 files.append(("feedback.json", Data(json.utf8)))
                 pasteboard.append([UTType.json.identifier: Data(json.utf8), UTType.utf8PlainText.identifier: json])
             }
+            files += appFiles.map { ($0.name, $0.data) }
+            // Data is `feedback.json` alone, or a ZIP once the app adds files. Image + Data is always a ZIP.
+            let zips = target == .zip || files.count > 1
+            let written = files
+            let file = await Task.detached(priority: .userInitiated) { try? zips ? zip(written) : write(written[0]) }.value
             // The editor can close while the image encodes.
             guard case .editing = state, presenter.viewIfLoaded?.window != nil else { return }
-            let file = try? target == .zip ? zip(files) : write(files[0])
             let sheet = UIActivityViewController(activityItems: [file ?? files[0].data], applicationActivities: [CopyActivity(items: pasteboard)])
             sheet.excludedActivityTypes = [.copyToPasteboard]
             sheet.completionWithItemsHandler = { _, completed, _, _ in
@@ -166,9 +197,13 @@ public enum Feedback {
     private static func show(_ failure: Toast.Failure, session: Session) {
         guard case .editing(let editing) = state, var presenter = editing.overlay.rootViewController else { return }
         while let presented = presenter.presentedViewController { presenter = presented }
+        guard let post = failure.post else {
+            presenter.present(FailureSheet.controller(name: "App Files", problem: failure.problem, retry: nil), animated: true)
+            return
+        }
         presenter.present(FailureSheet.controller(name: "ProcrastiMate", problem: failure.problem) { [weak session] in
             session?.toast = Toast(text: "Sending to ProcrastiMate…")
-            Outbox.shared.retryNow(failure.post)
+            Outbox.shared.retryNow(post)
         }, animated: true)
     }
 
@@ -192,7 +227,7 @@ public enum Feedback {
             let post = earlier ?? WebhookPost(
                 id: UUID().uuidString.lowercased(),
                 title: TaskTitle(capture, items: items).placeholder,
-                files: contents.files(image: { _ in image }, report: report, environment: capture.environment)
+                files: contents.files(image: { _ in image }, report: report, environment: capture.environment, appFiles: session.files)
             )
             var step = "Reading the headers and the query"
             do {
@@ -222,7 +257,7 @@ public enum Feedback {
         }
     }
 
-    private static func write(_ file: (name: String, data: Data)) throws -> URL {
+    nonisolated private static func write(_ file: (name: String, data: Data)) throws -> URL {
         let url = FileManager.default.temporaryDirectory.appending(path: file.name)
         try file.data.write(to: url)
         return url
@@ -230,7 +265,7 @@ public enum Feedback {
 
     /// Foundation has no zip writer, but coordinating a read of a folder `forUploading` hands over
     /// a zip of it.
-    private static func zip(_ files: [(name: String, data: Data)]) throws -> URL {
+    nonisolated private static func zip(_ files: [(name: String, data: Data)]) throws -> URL {
         let manager = FileManager.default
         let folder = manager.temporaryDirectory.appending(path: "feedback")
         try? manager.removeItem(at: folder)
@@ -294,9 +329,9 @@ private enum FirstResponder {
 @MainActor
 enum ShareTarget: Hashable {
     case image
-    /// `feedback.json`.
+    /// `feedback.json`, or a `feedback.zip` of it and the app's files when the app adds any.
     case data
-    /// `feedback.png` and `feedback.json` in one `feedback.zip`.
+    /// `feedback.png`, `feedback.json`, and the app's files in one `feedback.zip`.
     case zip
     case procrastimate
     /// One of `Feedback.webhooks`, by its place in the list.

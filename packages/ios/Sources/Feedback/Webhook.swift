@@ -52,7 +52,8 @@ struct WebhookPost: Sendable {
 
 /// What a post carries beside its `id` and `title`. An app's webhook sends the image export as PNG
 /// and the JSON export, as `image` and `report`. A saved webhook sends the image and the JSON export
-/// if it was saved with them, as `image` and `feedback`, and the environment as `device`.
+/// if it was saved with them, as `image` and `feedback`, and the environment as `device`. Both send
+/// each of the app's own files as a `file` part, a saved webhook only with the JSON export.
 enum WebhookContents: Sendable {
     case report
     case saved(image: ImageEncoding?, feedback: Bool)
@@ -66,7 +67,7 @@ enum WebhookContents: Sendable {
     }
 
     /// `image` encodes the image export, drawn only when the post carries it.
-    func files(image: (ImageEncoding) -> Data, report: String, environment: [ContextEntry]) -> [WebhookPost.File] {
+    func files(image: (ImageEncoding) -> Data, report: String, environment: [ContextEntry], appFiles: [AppFile] = []) -> [WebhookPost.File] {
         func picture(_ encoding: ImageEncoding) -> WebhookPost.File {
             switch encoding {
             case .png: .init(part: "image", name: "feedback.png", type: "image/png", data: image(encoding))
@@ -74,12 +75,13 @@ enum WebhookContents: Sendable {
             }
         }
         let json = { (part: String, name: String, text: String) in WebhookPost.File(part: part, name: name, type: "application/json", data: Data(text.utf8)) }
+        let parts = appFiles.map { WebhookPost.File(part: "file", name: $0.name, type: $0.type, data: $0.data) }
         switch self {
         case .report:
-            return [picture(.png), json("report", "feedback.json", report)]
+            return [picture(.png), json("report", "feedback.json", report)] + parts
         case .saved(let encoding, let feedback):
             return (encoding.map { [picture($0)] } ?? [])
-                + (feedback ? [json("feedback", "feedback.json", report)] : [])
+                + (feedback ? [json("feedback", "feedback.json", report)] + parts : [])
                 + [json("device", "device.json", Report.deviceJSON(environment))]
         }
     }
@@ -106,6 +108,18 @@ extension FeedbackWebhook {
         items += query.sorted { $0.key < $1.key }.map { URLQueryItem(name: $0.key, value: $0.value) }
         components.queryItems = items.isEmpty ? nil : items
 
+        // The app's files can be large, so the body is put together off the main thread.
+        let body = await Task.detached(priority: .userInitiated) { Self.body(post, boundary: boundary) }.value
+
+        var request = URLRequest(url: components.url!, timeoutInterval: 60)
+        request.httpMethod = "POST"
+        for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
+        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        request.httpBody = body
+        return request
+    }
+
+    private static func body(_ post: WebhookPost, boundary: String) -> Data {
         var body = Data()
         func part(_ name: String, file: (name: String, type: String)? = nil, _ data: Data) {
             var head = "--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\""
@@ -116,13 +130,7 @@ extension FeedbackWebhook {
         part("title", Data(post.title.utf8))
         for file in post.files { part(file.part, file: (file.name, file.type), file.data) }
         body += Data("--\(boundary)--\r\n".utf8)
-
-        var request = URLRequest(url: components.url!, timeoutInterval: 60)
-        request.httpMethod = "POST"
-        for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
-        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-        request.httpBody = body
-        return request
+        return body
     }
 
     /// What an answer means: the link of a post that landed, for the toast, or the failure. The link

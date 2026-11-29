@@ -5,6 +5,8 @@ import Observation
 @MainActor @Observable
 final class Session {
     let capture: Capture
+    /// The app's own files, made at the moment of the capture, for every export but the image.
+    let files: [AppFile]
     private(set) var picked: Node.ID = 0
     /// How far up from the picked node the target sits: 0 is the picked node itself.
     private(set) var level = 0
@@ -24,8 +26,9 @@ final class Session {
     /// Closing asks first when it would lose these, or a draft.
     var unshared: [FeedbackItem] { items.filter { !shared.contains($0) } }
 
-    init(capture: Capture) {
+    init(capture: Capture, files: [AppFile] = []) {
         self.capture = capture
+        self.files = files
     }
 
     var path: [Node] { capture.path(from: picked) }
@@ -156,7 +159,8 @@ struct Toast: Equatable {
 
     struct Failure: Equatable {
         let problem: Problem
-        /// The outbox post **Retry** sends again.
-        let post: String
+        /// The outbox post **Retry** sends again, or `nil` for a failure a retry cannot fix, such
+        /// as an app file that could not be made.
+        var post: String?
     }
 }
