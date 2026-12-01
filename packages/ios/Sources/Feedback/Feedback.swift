@@ -46,6 +46,14 @@ public enum Feedback {
     /// `environment`, after `App`. Runs when a capture is taken.
     public static var metadata: (@MainActor () -> KeyValuePairs<String, String>)?
 
+    /// The ProcrastiMate project the picker opens on, by name ignoring case or by id, in place of
+    /// the last one posted to, so an app's feedback lands in its own project.
+    public static var procrastimateProject: String?
+
+    /// The section of `procrastimateProject` the picker opens on, by name ignoring case. When the
+    /// project has no section by that name yet, the post creates it.
+    public static var procrastimateSection: String?
+
     /// The Share menu entries that also get a button beside Share, by name, in this order:
     /// `"ProcrastiMate"` or a webhook's `name`. A name the menu does not list is skipped. When `nil`,
     /// the first two of ProcrastiMate and the webhooks get one. `[]` gives none.

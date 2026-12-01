@@ -261,6 +261,7 @@ Choosing **ProcrastiMate** opens a popup on `https://procrastimate.stf.lol/feedb
 
 - `projects` is required and non-empty: the only projects Feedback posts to, by name (ignoring case) or id, in the picker's order. There is no way to allow every project, and the Inbox is never offered. ProcrastiMate's `/feedback` popup enforces the list and reports any missing name above the picker.
 - `project` names the project the picker opens on, by name (ignoring case) or id, so an app's feedback lands in its own project. It has to be one of `projects`. Without it, the picker opens on the last project posted to, or the first listed.
+- `section` names the section of `project` the picker opens on, by name (ignoring case), so several apps can share one project with a section each. When the project has no section by that name yet, posting creates it, and the picker shows it marked new.
 - `space` names another user's ProcrastiMate user id when two spaces share the same project name; leave it out to match across the signed-in user's own and edit-shared projects.
 - `app` points at another ProcrastiMate origin if you self-host or run locally.
 - Each project in the picker has a ↗ link to its page in ProcrastiMate (`/projects/<id>`), which opens in a new tab.

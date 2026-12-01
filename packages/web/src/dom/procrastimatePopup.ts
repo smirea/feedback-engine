@@ -226,6 +226,7 @@ export function openProcrastimatePopup({
               titleSuggestion,
               app,
               project: config.project,
+              section: config.section,
               projects: config.projects,
               space: config.space,
               image,

@@ -90,10 +90,28 @@ enum Procrastimate {
     }
 
     /// Where a task goes: the Inbox when `projectId` is nil, and the project's top, above its
-    /// sections, when `sectionId` is.
+    /// sections, when `sectionId` is. `sectionName` is a section the app names that the project
+    /// lacks yet: the post creates it.
     struct Place: Codable, Hashable, Sendable {
         var projectId: String?
         var sectionId: String?
+        var sectionName: String?
+
+        /// Where the picker opens: the app's `procrastimateProject` and its section when it names
+        /// one that is listed, else the last project posted to.
+        @MainActor static func starting(in projects: [Project], last: String?) -> Place {
+            let lower = { (text: String) in text.lowercased() }
+            guard let named = Feedback.procrastimateProject,
+                  let project = projects.first(where: { $0.id == named }) ?? projects.first(where: { lower($0.name) == lower(named) })
+            else { return Place(projectId: last) }
+            guard let name = Feedback.procrastimateSection?.trimmingCharacters(in: .whitespaces), !name.isEmpty else {
+                return Place(projectId: project.id)
+            }
+            if let section = project.sections.first(where: { lower($0.name) == lower(name) }) {
+                return Place(projectId: project.id, sectionId: section.id)
+            }
+            return Place(projectId: project.id, sectionName: name)
+        }
     }
 
     /// The projects from the last time the picker loaded them, so it opens filled.
@@ -212,8 +230,16 @@ enum Procrastimate {
         /// `suggestion`, the server renames the task from it after answering, if the name is unchanged.
         func create(id: String, title: String, suggestion: TaskTitle?, place: Place, attachments: [Attachment]) async throws {
             struct NewTask: Encodable { let id: String; let title: String; let titleSuggestion: TaskTitle?; let projectId: String?; let sectionId: String?; let attachments: [Attachment] }
+            struct NewSection: Encodable { let projectId: String; let name: String }
             struct Task: Decodable { let id: String }
-            let task: Task = try decode(await send("POST", "api/tasks", json: NewTask(id: id, title: title, titleSuggestion: suggestion, projectId: place.projectId, sectionId: place.sectionId, attachments: attachments)))
+            struct Created: Decodable { let id: String }
+            var sectionId = place.sectionId
+            // Adding a section the project already has returns that one, so a retried post adds no second.
+            if sectionId == nil, let projectId = place.projectId, let name = place.sectionName {
+                let section: Created = try decode(await send("POST", "api/sections", json: NewSection(projectId: projectId, name: name)))
+                sectionId = section.id
+            }
+            let task: Task = try decode(await send("POST", "api/tasks", json: NewTask(id: id, title: title, titleSuggestion: suggestion, projectId: place.projectId, sectionId: sectionId, attachments: attachments)))
             guard task.id == id else {
                 throw Problem(message: "ProcrastiMate made a task under another id, so a retry would add a second one.", facts: [.init(label: "Task", value: "\(task.id), sent \(id)")])
             }
@@ -311,7 +337,9 @@ struct ProcrastimateSheet: View {
     let session: Session
     let close: () -> Void
     @State private var projects = Procrastimate.cachedProjects
-    @State private var place = Procrastimate.Place(projectId: Procrastimate.lastProject)
+    @State private var place = Procrastimate.Place.starting(in: Procrastimate.cachedProjects, last: Procrastimate.lastProject)
+    /// Set once a row is tapped, so loading the projects never moves the pick.
+    @State private var chosen = false
     @State private var name: String
     @State private var loading = true
     @State private var loadProblem: Problem?
@@ -357,22 +385,27 @@ struct ProcrastimateSheet: View {
                         TextField("Task name", text: $name).submitLabel(.done)
                     }
                     Section {
-                        row("Inbox", systemImage: "tray", picked: place.projectId == nil) { place = .init() }
+                        row("Inbox", systemImage: "tray", picked: place.projectId == nil) { pick(.init()) }
                         ForEach(projects) { project in
-                            let open = project.id == place.projectId && !project.sections.isEmpty
+                            let pending = project.id == place.projectId ? place.sectionName : nil
+                            let open = project.id == place.projectId && (!project.sections.isEmpty || pending != nil)
                             row(project.name, systemImage: project.systemImage, picked: project.id == place.projectId && !open) {
-                                place = .init(projectId: project.id)
+                                pick(.init(projectId: project.id))
                             }
                             // The picked project lists its sections under it, as ProcrastiMate's own menus
                             // do: its top first, as `No section`.
                             if open {
-                                row("No section", systemImage: project.systemImage, picked: place.sectionId == nil, indented: true) {
-                                    place = .init(projectId: project.id)
+                                row("No section", systemImage: project.systemImage, picked: place.sectionId == nil && pending == nil, indented: true) {
+                                    pick(.init(projectId: project.id))
                                 }
                                 ForEach(project.sections) { section in
                                     row(section.name, systemImage: "rectangle.split.1x2", picked: place.sectionId == section.id, indented: true) {
-                                        place = .init(projectId: project.id, sectionId: section.id)
+                                        pick(.init(projectId: project.id, sectionId: section.id))
                                     }
+                                }
+                                // The app's section, which the post creates.
+                                if let pending {
+                                    row("\(pending) (new)", systemImage: "rectangle.split.1x2", picked: true, indented: true) {}
                                 }
                             }
                         }
@@ -408,6 +441,11 @@ struct ProcrastimateSheet: View {
         .task { await load() }
     }
 
+    private func pick(_ next: Procrastimate.Place) {
+        chosen = true
+        place = next
+    }
+
     private func row(_ name: String, systemImage: String, picked: Bool, indented: Bool = false, pick: @escaping () -> Void) -> some View {
         Button(action: pick) {
             HStack {
@@ -428,6 +466,7 @@ struct ProcrastimateSheet: View {
             let loaded = try await Procrastimate.Client().projects()
             projects = loaded
             Procrastimate.cachedProjects = loaded
+            if !chosen { place = .starting(in: loaded, last: Procrastimate.lastProject) }
             if let id = place.projectId {
                 if let project = loaded.first(where: { $0.id == id }) {
                     if let section = place.sectionId, !project.sections.contains(where: { $0.id == section }) { place.sectionId = nil }
@@ -456,7 +495,7 @@ struct ProcrastimateSheet: View {
         let place = place
         let project = place.projectId.flatMap { id in projects.first { $0.id == id } }
         let section = project?.sections.first { $0.id == place.sectionId }
-        let destination = [project?.name ?? "Inbox", section?.name].compactMap { $0 }.joined(separator: " / ")
+        let destination = [project?.name ?? "Inbox", section?.name ?? place.sectionName].compactMap { $0 }.joined(separator: " / ")
         let title = title
         let naming = title == taskTitle.placeholder ? taskTitle : nil
         let report = Data(session.compactJSON.utf8)
@@ -485,7 +524,7 @@ struct ProcrastimateSheet: View {
                     files: files.map(\.attachment),
                     createdAt: .now,
                     context: [
-                        .init(label: "Place", value: [project.map { "\($0.name) (\($0.id))" } ?? "Inbox", section.map { "\($0.name) (\($0.id))" }].compactMap { $0 }.joined(separator: " / ")),
+                        .init(label: "Place", value: [project.map { "\($0.name) (\($0.id))" } ?? "Inbox", section.map { "\($0.name) (\($0.id))" } ?? place.sectionName.map { "\($0) (new)" }].compactMap { $0 }.joined(separator: " / ")),
                         .init(label: "Image", value: "\(image.width) × \(image.height) px, sent as \(encoded.width) × \(encoded.height) JPEG of \(encoded.full.count) bytes, thumbnail \(encoded.thumb.count) bytes"),
                         .init(label: "Report", value: "\(report.count) bytes"),
                     ] + files.map { .init(label: $0.attachment.name ?? "", value: "\($0.data.count) bytes") } + environment
