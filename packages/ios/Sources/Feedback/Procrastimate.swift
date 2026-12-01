@@ -385,9 +385,10 @@ struct ProcrastimateSheet: View {
                         TextField("Task name", text: $name).submitLabel(.done)
                     }
                     Section {
+                        let configured = Procrastimate.Place.starting(in: projects, last: nil)
                         row("Inbox", systemImage: "tray", picked: place.projectId == nil) { pick(.init()) }
                         ForEach(projects) { project in
-                            let pending = project.id == place.projectId ? place.sectionName : nil
+                            let pending = project.id == configured.projectId ? configured.sectionName : nil
                             let open = project.id == place.projectId && (!project.sections.isEmpty || pending != nil)
                             row(project.name, systemImage: project.systemImage, picked: project.id == place.projectId && !open) {
                                 pick(.init(projectId: project.id))
@@ -395,7 +396,7 @@ struct ProcrastimateSheet: View {
                             // The picked project lists its sections under it, as ProcrastiMate's own menus
                             // do: its top first, as `No section`.
                             if open {
-                                row("No section", systemImage: project.systemImage, picked: place.sectionId == nil && pending == nil, indented: true) {
+                                row("No section", systemImage: project.systemImage, picked: place.sectionId == nil && place.sectionName == nil, indented: true) {
                                     pick(.init(projectId: project.id))
                                 }
                                 ForEach(project.sections) { section in
@@ -405,7 +406,9 @@ struct ProcrastimateSheet: View {
                                 }
                                 // The app's section, which the post creates.
                                 if let pending {
-                                    row("\(pending) (new)", systemImage: "rectangle.split.1x2", picked: true, indented: true) {}
+                                    row("\(pending) (new)", systemImage: "rectangle.split.1x2", picked: place.sectionName == pending, indented: true) {
+                                        pick(.init(projectId: project.id, sectionName: pending))
+                                    }
                                 }
                             }
                         }
@@ -470,6 +473,10 @@ struct ProcrastimateSheet: View {
             if let id = place.projectId {
                 if let project = loaded.first(where: { $0.id == id }) {
                     if let section = place.sectionId, !project.sections.contains(where: { $0.id == section }) { place.sectionId = nil }
+                    if let name = place.sectionName, let existing = project.sections.first(where: { $0.name.lowercased() == name.lowercased() }) {
+                        place.sectionId = existing.id
+                        place.sectionName = nil
+                    }
                 } else {
                     place = .init()
                 }

@@ -43,6 +43,11 @@ export type FeedbackOptions = {
     /** The project the picker opens on, by name (ignoring case) or id, in place of the last one posted to. */
     project?: string;
     /**
+     * The section of `project` the picker opens on, by name (ignoring case). When the project has no section by that name
+     * yet, posting creates it.
+     */
+    section?: string;
+    /**
      * The only projects the `/feedback` popup offers, by name (ignoring case) or id, in this order. The Inbox is not
      * offered. Required, and not empty.
      */

@@ -16,4 +16,8 @@ export const same: [
   Same<Real.FeedbackReport, Declared.FeedbackReport>,
   Same<Real.FeedbackFile, Declared.FeedbackFile>,
   Same<Required<Real.FeedbackOptions>, Required<Declared.FeedbackOptions>>,
-] = [true, true, true, true, true, true, true, true, true, true, true];
+  Same<
+    Required<NonNullable<Real.FeedbackOptions["procrastimate"]>>,
+    Required<NonNullable<Declared.FeedbackOptions["procrastimate"]>>
+  >,
+] = [true, true, true, true, true, true, true, true, true, true, true, true];
