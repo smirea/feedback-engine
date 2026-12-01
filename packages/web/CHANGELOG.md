@@ -1,5 +1,11 @@
 # @stefan.inc/feedback-engine
 
+## 1.13.0
+
+### Minor Changes
+
+- e3f5023: `procrastimate.section` opens ProcrastiMate's picker on a section of `project`, so several apps can share one project with a section each. ProcrastiMate creates the section on the first post when the project lacks it.
+
 ## 1.12.0
 
 ### Minor Changes
