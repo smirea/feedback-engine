@@ -652,14 +652,29 @@
             aria-label="Editing item {item.number}">{item.number}</span
           >
         {/if}
-        <textarea
-          bind:this={field}
-          rows="1"
-          aria-label="Feedback text"
-          placeholder="Feedback on {view.target.name}…"
-          value={view.text}
-          oninput={(event) => act(() => (session.text = event.currentTarget.value))}
-          onkeydown={keydown}></textarea>
+        <div class="field">
+          <textarea
+            bind:this={field}
+            rows="1"
+            aria-label="Feedback text"
+            placeholder="Feedback on {view.target.name}…"
+            value={view.text}
+            oninput={(event) => act(() => (session.text = event.currentTarget.value))}
+            onkeydown={keydown}></textarea>
+          {#if view.editing || view.text}
+            <button
+              type="button"
+              class="remove"
+              aria-label={view.editing
+                ? `Remove item ${view.items.find((item) => item.id === view.editing!.id)!.number}`
+                : "Clear feedback"}
+              onmousedown={(event) => event.preventDefault()}
+              onclick={() => act(() => session.discard())}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 8l8 8M16 8l-8 8" /></svg>
+            </button>
+          {/if}
+        </div>
         <button
           type="button"
           class="send"
@@ -693,6 +708,7 @@
                 <li>
                   <button
                     type="button"
+                    class="row"
                     class:current={item.id === view.editing?.id}
                     class:referenced={item.target === view.referenceTarget?.id}
                     aria-label={view.isReferencing
@@ -711,6 +727,15 @@
                       <strong>{item.title}</strong>
                       <span>{item.text}</span>
                     </span>
+                  </button>
+                  <button
+                    type="button"
+                    class="remove"
+                    aria-label="Remove item {item.number}, {item.title}"
+                    onmousedown={(event) => event.preventDefault()}
+                    onclick={() => act(() => session.remove(item.id))}
+                  >
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 8l8 8M16 8l-8 8" /></svg>
                   </button>
                 </li>
               {/each}
@@ -1241,13 +1266,20 @@
     gap: 8px;
   }
 
+  .field {
+    position: relative;
+    display: flex;
+    flex: 1;
+    min-width: 0;
+  }
+
   textarea {
     flex: 1;
     min-height: 38px;
     max-height: 60dvh;
     border: 0;
     border-radius: 18px;
-    padding: 8px 12px;
+    padding: 8px 36px 8px 12px;
     box-sizing: border-box;
     background: #2e2e30;
     field-sizing: content;
@@ -1312,28 +1344,65 @@
     overscroll-behavior: contain;
   }
 
-  ol button {
+  .remove {
+    position: absolute;
+    display: grid;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    border: 0;
+    border-radius: 50%;
+    padding: 0;
+    background: rgb(255 255 255 / 0.14);
+    color: #d1d1d6;
+  }
+
+  .remove:hover {
+    background: rgb(255 255 255 / 0.24);
+    color: #fff;
+  }
+
+  .remove svg {
+    width: 14px;
+    height: 14px;
+  }
+
+  .field .remove {
+    right: 6px;
+    bottom: 6px;
+  }
+
+  ol li {
+    position: relative;
+  }
+
+  ol .remove {
+    top: 7px;
+    right: 7px;
+  }
+
+  .row {
     display: flex;
     align-items: flex-start;
     gap: 10px;
     width: 100%;
     border: 1.5px solid transparent;
     border-radius: 12px;
-    padding: 8px 10px;
+    padding: 8px 40px 8px 10px;
     box-sizing: border-box;
     background: #2a2a2c;
     text-align: left;
   }
 
-  ol button:hover {
+  .row:hover {
     background: #323234;
   }
 
-  ol button.current {
+  .row.current {
     border-color: #ffd60a;
   }
 
-  ol button.referenced {
+  .row.referenced {
     border-color: #32ade6;
     background: rgb(50 173 230 / 0.12);
   }

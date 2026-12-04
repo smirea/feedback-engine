@@ -283,6 +283,24 @@ private func rowScene() -> RawScene {
     #expect(session.unshared.map(\.text) == ["Huge title", "Typo"])
 }
 
+@MainActor @Test func discardingInTheFieldRemovesTheItemBeingEditedWithItsUnsavedChangesOrElseClearsTheDraft() {
+    let session = Session(capture: capture(rowScene()))
+    session.pick(at: CGPoint(x: 50, y: 300))
+    session.text = "Too empty"
+    session.submit()
+    session.text = "Far too empty"
+    session.discard()
+    #expect(session.items.isEmpty)
+    session.text = "Empty"
+    session.submit()
+    #expect(session.text == "Empty")
+    session.pick(at: CGPoint(x: 350, y: 220))
+    session.text = "Wrong color"
+    session.discard()
+    #expect(session.text == "")
+    #expect(session.items.map(\.text) == ["Empty"])
+}
+
 @MainActor @Test func aNewItemHoldsItsNumberBeforeTheNodesItReferencesAndAnEditReferencesAfterTheLastNumber() throws {
     let session = Session(capture: capture(rowScene()))
     session.pick(at: CGPoint(x: 50, y: 220))

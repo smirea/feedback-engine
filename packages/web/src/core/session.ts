@@ -185,8 +185,16 @@ export class Session {
     this.select(0);
   }
 
+  /** The x in the field: removes the item being edited, or clears a new item's draft. */
+  discard() {
+    if (this.editing) this.remove(this.editing.id);
+    else this.text = "";
+  }
+
   remove(id: string) {
+    if (this.editing?.id === id) this.revision = undefined;
     this.annotations.remove(id);
+    if (!this.isReferencing) this.referencePick = undefined;
   }
 
   get json() {

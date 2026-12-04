@@ -372,13 +372,20 @@ private struct TargetPanel: View {
                         .padding(.bottom, 8)
                         .accessibilityLabel("Editing item \(number)")
                 }
-                TextField("Feedback on \(target.name)…", text: $session.text, axis: .vertical)
-                    .lineLimit(1...max(Int((maxFieldHeight - 16) / lineHeight), 1))
-                    .focused(composing)
-                    .accessibilityLabel("Feedback text")
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(Color(white: 0.18), in: RoundedRectangle(cornerRadius: 18))
+                HStack(alignment: .bottom, spacing: 6) {
+                    TextField("Feedback on \(target.name)…", text: $session.text, axis: .vertical)
+                        .lineLimit(1...max(Int((maxFieldHeight - 16) / lineHeight), 1))
+                        .focused(composing)
+                        .accessibilityLabel("Feedback text")
+                    if let editing = session.editing {
+                        clear("Remove item \(session.annotations.number(of: editing.target))")
+                    } else if !session.text.isEmpty {
+                        clear("Clear feedback")
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Color(white: 0.18), in: RoundedRectangle(cornerRadius: 18))
                 Button(
                     session.editing == nil ? "Add feedback" : "Save feedback",
                     systemImage: session.editing == nil ? "arrow.up.circle.fill" : "checkmark.circle.fill"
@@ -396,6 +403,17 @@ private struct TargetPanel: View {
         }
         .padding(16)
         .background(Color(white: 0.12))
+    }
+
+    private func clear(_ label: String) -> some View {
+        Button(label, systemImage: "xmark.circle.fill") {
+            withAnimation(.snappy) { session.discard() }
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.plain)
+        .foregroundStyle(.secondary)
+        .frame(minWidth: 30, minHeight: lineHeight)
+        .contentShape(Rectangle())
     }
 }
 
@@ -482,9 +500,11 @@ private struct ItemList: View {
         let title = session.capture.nodes[item.target].title
         let isReferenced = item.target == session.referenceTarget?.id
         let border: Color = isReferenced ? .cyan : item.id == session.editing?.id ? .yellow : .clear
-        return Button {
+        return SwipeToRemove {
             if session.isReferencing { session.pickReference(item.target) } else { session.select(item.target) }
-        } label: {
+        } remove: {
+            session.remove(item.id)
+        } content: {
             HStack(alignment: .top, spacing: 10) {
                 Text("\(number)")
                     .font(.caption.bold())
@@ -503,10 +523,75 @@ private struct ItemList: View {
             .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(border, lineWidth: 1.5))
             .contentShape(RoundedRectangle(cornerRadius: 12))
         }
-        .buttonStyle(.plain)
-        .accessibilityElement(children: .combine)
         .accessibilityLabel("\(session.isReferencing ? "Reference" : "Edit") item \(number), \(title)")
         .accessibilityValue(item.text)
+    }
+}
+
+/// A row that a swipe to the left removes, as in Mail: a short swipe uncovers a remove button,
+/// and a long one removes the row at once. It is not a `List`, whose swipe actions this would
+/// otherwise use, because a `List` cannot size itself to a few rows under the field.
+private struct SwipeToRemove<Content: View>: View {
+    let tap: () -> Void
+    let remove: () -> Void
+    @ViewBuilder let content: Content
+    /// Where the row rests: 0, or open on the remove button.
+    @State private var rest: CGFloat = 0
+    @State private var removing = false
+    @GestureState private var drag: CGFloat?
+    @State private var width: CGFloat = 0
+    private let button: CGFloat = 76
+
+    var body: some View {
+        let offset = removing ? -width : min(rest + (drag ?? 0), 0)
+        content
+            .overlay {
+                // While open, a tap on the row closes it instead of selecting the item.
+                if rest != 0 {
+                    Color.clear.contentShape(Rectangle()).onTapGesture { withAnimation(.snappy) { rest = 0 } }
+                }
+            }
+            .offset(x: offset)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+            .background(alignment: .trailing) {
+                if offset < 0 {
+                    Button("Remove", systemImage: "trash", role: .destructive, action: removeNow)
+                        .labelStyle(.iconOnly)
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: max(-offset, button), alignment: .center)
+                        .frame(maxHeight: .infinity)
+                        .background(.red, in: RoundedRectangle(cornerRadius: 12))
+                        .buttonStyle(.plain)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .onTapGesture(perform: tap)
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 12)
+                    .updating($drag) { value, state, _ in
+                        guard state != nil || abs(value.translation.width) > abs(value.translation.height) else { return }
+                        state = value.translation.width
+                    }
+                    .onEnded { value in
+                        guard abs(value.translation.width) > abs(value.translation.height) || rest != 0 else { return }
+                        let end = rest + value.predictedEndTranslation.width
+                        if end < -width * 0.6 { removeNow() } else {
+                            withAnimation(.snappy) { rest = end < -button / 2 ? -button : 0 }
+                        }
+                    }
+            )
+            .animation(.snappy, value: drag == nil)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction(.default, tap)
+            .accessibilityAction(named: "Remove", removeNow)
+    }
+
+    private func removeNow() {
+        withAnimation(.snappy) { removing = true } completion: {
+            remove()
+        }
     }
 }
 

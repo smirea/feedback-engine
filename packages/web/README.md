@@ -242,6 +242,7 @@ The editor works as on iOS, with these differences:
 - Hover the screenshot to see what a click would select.
 - Hold Ctrl and scroll, or pinch on a trackpad, to zoom up to 4×.
 - Enter adds the feedback. Shift with Enter adds a line.
+- Each item in the list under the field has an x that removes it, in place of the swipe on iOS.
 - **Share** lists the destinations that have no button beside it, then **Image**, **Data**, and **Image + Data**, then **New Webhook**. **Data** is `feedback.json`, or a `feedback.zip` of it and the app's [files](#attach-state-to-reproduce-a-report) when there are any. **Image + Data** is always one `feedback.zip`. Each export then offers **Copy Feedback**, **Save File**, and, where the browser can share files, **Share…**. A browser takes one clipboard item per copy, so copying **Image + Data** puts one item on the clipboard with the image and the JSON, and the place you paste into picks the one it reads.
 
 ## Post to ProcrastiMate

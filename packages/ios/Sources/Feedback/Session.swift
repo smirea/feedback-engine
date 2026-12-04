@@ -142,8 +142,15 @@ final class Session {
 
     private func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
 
+    /// The x in the field: removes the item being edited, or clears a new item's draft.
+    func discard() {
+        if let editing { remove(editing.id) } else { text = "" }
+    }
+
     func remove(_ id: FeedbackItem.ID) {
+        if editing?.id == id { revision = nil }
         annotations.remove(id)
+        if !isReferencing { referencePick = nil }
     }
 
     var json: String { Report.json(capture, annotations) }

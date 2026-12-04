@@ -369,6 +369,24 @@ test("unshared items are the ones no completed share included", () => {
   expect(session.items.map((item) => item.text)).toEqual(["Huge title", "Typo"]);
 });
 
+test("discarding in the field removes the item being edited with its unsaved changes, or else clears the draft", () => {
+  const session = new Session(captureOf(rowScene()));
+  session.pick({ x: 50, y: 300 });
+  session.text = "Too empty";
+  session.submit();
+  session.text = "Far too empty";
+  session.discard();
+  expect(session.items).toEqual([]);
+  session.text = "Empty";
+  session.submit();
+  expect(session.text).toBe("Empty");
+  session.pick({ x: 350, y: 220 });
+  session.text = "Wrong color";
+  session.discard();
+  expect(session.text).toBe("");
+  expect(session.items.map((item) => item.text)).toEqual(["Empty"]);
+});
+
 test("a new item holds its number before the nodes it references, and an edit references after the last number", () => {
   const session = new Session(captureOf(rowScene()));
   session.pick({ x: 50, y: 220 });
