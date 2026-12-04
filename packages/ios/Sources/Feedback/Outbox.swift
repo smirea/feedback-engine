@@ -213,9 +213,9 @@ final class Outbox {
             let url = folder.appending(path: upload.path)
             let data = try await Task.detached(priority: .userInitiated) { try Data(contentsOf: url) }.value
             if let file = upload.file {
-                try await client.putFile(id: upload.id, data: data, name: file.name ?? "", type: file.type ?? "application/octet-stream")
+                try await client.putFile(space: post.place.space, id: upload.id, data: data, name: file.name ?? "", type: file.type ?? "application/octet-stream")
             } else {
-                try await client.put(id: upload.id, key: upload.key, data: data, type: "image/jpeg")
+                try await client.put(space: post.place.space, id: upload.id, key: upload.key, data: data, type: "image/jpeg")
             }
             update(post.id) { $0.uploaded.insert("\(upload.id)/\(upload.key)") }
         }

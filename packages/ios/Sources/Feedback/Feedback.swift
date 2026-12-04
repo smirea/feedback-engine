@@ -46,12 +46,15 @@ public enum Feedback {
     /// `environment`, after `App`. Runs when a capture is taken.
     public static var metadata: (@MainActor () -> KeyValuePairs<String, String>)?
 
-    /// The ProcrastiMate project the picker opens on, by name ignoring case or by id, in place of
-    /// the last one posted to, so an app's feedback lands in its own project.
+    /// The ProcrastiMate project every post goes to, by id or by name ignoring case. The Share menu
+    /// lists ProcrastiMate only when it is set. Someone else's project counts once its owner shares
+    /// it with the poster to edit, and a name matches the poster's own project first.
     public static var procrastimateProject: String?
 
-    /// The section of `procrastimateProject` the picker opens on, by name ignoring case. When the
-    /// project has no section by that name yet, the post creates it.
+    /// The section of `procrastimateProject` every post goes to, by name ignoring case, or the
+    /// project's top when nil. When the poster's own project has no section by that name yet, the
+    /// post creates it. A guest cannot add sections, so a shared project lacking it gets the post at
+    /// its top.
     public static var procrastimateSection: String?
 
     /// The Share menu entries that also get a button beside Share, by name, in this order:
@@ -136,8 +139,8 @@ public enum Feedback {
     private static func share(_ session: Session, as target: ShareTarget) {
         guard case .editing(let editing) = state, var presenter = editing.overlay.rootViewController else { return }
         while let presented = presenter.presentedViewController { presenter = presented }
-        if target == .procrastimate {
-            presenter.present(ProcrastimateSheet.controller(session: session), animated: true)
+        if target == .procrastimate, let project = Procrastimate.project {
+            presenter.present(ProcrastimateSheet.controller(session: session, project: project), animated: true)
             return
         }
         if case .webhook(let index) = target {
@@ -360,12 +363,12 @@ enum ShareTarget: Hashable {
         return names.flatMap { name in destinations.filter { $0.title == name } }
     }
 
-    /// ProcrastiMate, only in an app that can reach it, then the webhooks with GitHub's icon, then the
+    /// ProcrastiMate, only in an app that names its project and can reach it, then the webhooks with GitHub's icon, then the
     /// app's other webhooks in its order, then the ones saved in the editor in the order they were added.
     static var destinations: [ShareTarget] {
         let github = Feedback.webhooks.indices.filter { Feedback.webhooks[$0].image == Feedback.githubIcon }
         let others = Feedback.webhooks.indices.filter { !github.contains($0) }
-        return (Procrastimate.isAvailable ? [.procrastimate] : []) + (github + others).map { .webhook($0) }
+        return (Procrastimate.project != nil && Procrastimate.isAvailable ? [.procrastimate] : []) + (github + others).map { .webhook($0) }
             + SavedWebhooks.shared.all.map { .saved($0.id) }
     }
 

@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test";
-import { defaultProcrastimateApp, procrastimateAppURL } from "./procrastimate.ts";
+import {
+  defaultProcrastimateApp,
+  procrastimateAppURL,
+  procrastimateProject,
+} from "./procrastimate.ts";
 import {
   FEEDBACK_CANCELLED,
   FEEDBACK_POSTED,
@@ -9,10 +13,16 @@ import {
 } from "./procrastimatePopup.ts";
 
 test("procrastimateAppURL defaults to the hosted app and trims trailing slashes", () => {
-  expect(procrastimateAppURL({ projects: ["Feedback Engine"] })).toBe(defaultProcrastimateApp);
-  expect(
-    procrastimateAppURL({ app: "https://pm.example.com/", projects: ["Feedback Engine"] }),
-  ).toBe("https://pm.example.com");
+  expect(procrastimateAppURL({ project: "Feedback Engine" })).toBe(defaultProcrastimateApp);
+  expect(procrastimateAppURL({ app: "https://pm.example.com/", project: "Feedback Engine" })).toBe(
+    "https://pm.example.com",
+  );
+});
+
+test("posts go to the one project, else the first of the deprecated list", () => {
+  expect(procrastimateProject({ project: " Website ", projects: ["Docs"] })).toBe("Website");
+  expect(procrastimateProject({ projects: [" ", "Docs", "Blog"] })).toBe("Docs");
+  expect(procrastimateProject({ project: " ", projects: [] })).toBeUndefined();
 });
 
 test("the popup handoff accepts only replies from the configured ProcrastiMate origin, popup window, and nonce", () => {

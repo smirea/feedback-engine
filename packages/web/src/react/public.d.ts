@@ -34,27 +34,30 @@ export type FeedbackOptions = {
    */
   threeFingerHold?: boolean;
   /**
-   * Adds ProcrastiMate to the Share menu. Pass `{ projects: ['Website'] }` to post through a popup on the
-   * ProcrastiMate web app (`/feedback`) using whoever is signed in there, with no token and no proxy.
+   * Adds ProcrastiMate to the Share menu. Pass `{ project: 'Website', section: 'Checkout' }` to post every capture
+   * there through a popup on the ProcrastiMate web app (`/feedback`) using whoever is signed in there, with no token
+   * and no proxy.
    */
   procrastimate?: {
     /** The ProcrastiMate web app whose `/feedback` popup opens. Defaults to `https://procrastimate.stf.lol`. */
     app?: string;
-    /** The project the picker opens on, by name (ignoring case) or id, in place of the last one posted to. */
+    /**
+     * The project every post goes to, by id or by name (ignoring case). Someone else's project counts once its owner
+     * shares it with the poster to edit, and a name matches the poster's own project first. Required: without it, the
+     * first of `projects`.
+     */
     project?: string;
     /**
-     * The section of `project` the picker opens on, by name (ignoring case). When the project has no section by that name
-     * yet, posting creates it.
+     * The section of `project` every post goes to, by name (ignoring case), or the project's top without it. When the
+     * poster's own project has no section by that name yet, posting creates it. A guest cannot add sections, so a shared
+     * project lacking it gets the post at its top.
      */
     section?: string;
+    /** @deprecated Name the one project in `project`. Without `project`, posts go to the first of these. */
+    projects?: string[];
     /**
-     * The only projects the `/feedback` popup offers, by name (ignoring case) or id, in this order. The Inbox is not
-     * offered. Required, and not empty.
-     */
-    projects: string[];
-    /**
-     * Another user's space (their ProcrastiMate user id) whose shared projects the popup lists. Leave it out to match
-     * across the signed-in user's own and edit-shared projects.
+     * Another user's space (their ProcrastiMate user id) to find `project` in. Leave it out to match across the
+     * signed-in user's own and edit-shared projects.
      */
     space?: string;
   };

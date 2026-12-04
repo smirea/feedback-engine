@@ -200,7 +200,7 @@ export function Feedback() {
 - Client components are in the capture under their own names, as in a Vite app. A server component leaves no component in the page, so it is not a node. The elements it draws are, each with its own `file:line`.
 - On a deployed preview, such as a Vercel preview link, pass `withFeedbackEngine(config, { elementSources: true })` so a production build keeps every element's `file:line`. Components keep theirs in every build without it. The attribute puts your file paths in the page's HTML, so leave it off a public production deploy, for example with `elementSources: process.env.VERCEL_ENV === 'preview'`.
 - To keep Feedback off a production deploy, render `<Feedback />` only where you want it, for example behind `process.env.NEXT_PUBLIC_VERCEL_ENV !== 'production'`.
-- [Post to ProcrastiMate](#post-to-procrastimate) works the same in Next.js as in Vite: pass `procrastimate: { projects: ['Your Project'] }` to `setupFeedbackEngine()`.
+- [Post to ProcrastiMate](#post-to-procrastimate) works the same in Next.js as in Vite: pass `procrastimate: { project: 'Your Project' }` to `setupFeedbackEngine()`.
 
 ## Attach state to reproduce a report
 
@@ -249,23 +249,22 @@ The editor works as on iOS, with these differences:
 
 Optional, and off until you configure it. [ProcrastiMate](https://github.com/smirea/procrastimate) is the task app that Feedback's author files feedback into.
 
-Pass the whitelisted `projects` to `setupFeedbackEngine()`:
+Pass the project, and optionally the section, that every post goes to:
 
 ```ts
 setupFeedbackEngine({
   app: "My App",
-  procrastimate: { projects: ["Website"] },
+  procrastimate: { project: "Website", section: "Checkout" },
 });
 ```
 
-Choosing **ProcrastiMate** opens a popup on `https://procrastimate.stf.lol/feedback` (or `procrastimate.app`) and hands over the annotated screenshot and `feedback.json` via `postMessage`. Because the popup runs on ProcrastiMate's own origin, it uses whoever is signed into ProcrastiMate in that browser (or lets them sign in there) with no hardcoded token, no backend proxy, and no CORS setup, so it works on deployed static sites, Vite, and Next.js alike. Anyone with an `edit` share on a listed project posts under their own account.
+Choosing **ProcrastiMate** opens a popup on `https://procrastimate.stf.lol/feedback` (or `procrastimate.app`) and hands over the annotated screenshot and `feedback.json` via `postMessage`. Because the popup runs on ProcrastiMate's own origin, it uses whoever is signed into ProcrastiMate in that browser (or lets them sign in there) with no hardcoded token, no backend proxy, and no CORS setup, so it works on deployed static sites, Vite, and Next.js alike. The popup shows the task's name and where it goes, with no picker.
 
-- `projects` is required and non-empty: the only projects Feedback posts to, by name (ignoring case) or id, in the picker's order. There is no way to allow every project, and the Inbox is never offered. ProcrastiMate's `/feedback` popup enforces the list and reports any missing name above the picker.
-- `project` names the project the picker opens on, by name (ignoring case) or id, so an app's feedback lands in its own project. It has to be one of `projects`. Without it, the picker opens on the last project posted to, or the first listed.
-- `section` names the section of `project` the picker opens on, by name (ignoring case), so several apps can share one project with a section each. When the project has no section by that name yet, posting creates it, and the picker shows it marked new.
-- `space` names another user's ProcrastiMate user id when two spaces share the same project name; leave it out to match across the signed-in user's own and edit-shared projects.
+- `project` is required: the one project every post goes to, by id or by name (ignoring case). Someone else's project counts once its owner shares it with the poster to edit, and the task lands in the owner's space under the poster's name. A name matches the poster's own project first, so pass the id when that could pick the wrong one. A project the poster cannot add to shows as an error, and **Add** stays off. `projects`, the list a picker used to offer, is deprecated: without `project`, posts go to its first name.
+- `section` names the section of `project` every post goes to, by name (ignoring case), so several apps can share one project with a section each. Without it, posts go to the project's top. When the poster's own project has no section by that name yet, posting creates it, and the popup shows it marked new. A guest cannot add sections, so a shared project without it gets the post at its top.
+- `space` names another user's ProcrastiMate user id, to find `project` among that user's shared projects only.
 - `app` points at another ProcrastiMate origin if you self-host or run locally.
-- Each project in the picker has a ↗ link to its page in ProcrastiMate (`/projects/<id>`), which opens in a new tab.
+- The project has a ↗ link to its page in ProcrastiMate (`/projects/<id>`), which opens in a new tab.
 - The task's name starts as the screen's name, `Feedback`, and the item count, such as `Groceries Feedback: 3 changes`. Left as it is, ProcrastiMate's server summarizes the items about a second after the post and renames the task, such as `3 Groceries Feedback: bigger titles, remove the share button`. A name typed in the popup is kept.
 
 ## How capture works

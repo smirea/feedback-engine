@@ -12,9 +12,14 @@ enum Procrastimate {
     /// ProcrastiMate keeps its session here while it is signed in, for the team's other apps.
     static let accessGroup = "FNYFHG5SV7.com.stefan.shared"
 
+    /// The app's `procrastimateProject`, when it names one.
+    @MainActor static var project: String? {
+        Feedback.procrastimateProject.map { $0.trimmingCharacters(in: .whitespaces) }.flatMap { $0.isEmpty ? nil : $0 }
+    }
+
     /// Whether the app's entitlements let it read that keychain group. The Share menu lists ProcrastiMate only then,
     /// so an app outside the team never shows an entry that cannot work. A signed-out ProcrastiMate still counts:
-    /// the picker says to sign in.
+    /// the sheet says to sign in.
     static var isAvailable: Bool { Client.session().status != errSecMissingEntitlement }
     /// ProcrastiMate's `FILE_PART_BYTES` and `FILE_MAX_BYTES` (`shared/images.ts`): a file up to the
     /// first goes up in one request, and a longer one in parts of that length.
@@ -25,6 +30,8 @@ enum Procrastimate {
         let id: String
         let name: String
         let icon: String?
+        /// Who shared the project, or nil for the poster's own.
+        let owner: Owner?
         /// In the project's order.
         let sections: [Section]
 
@@ -79,6 +86,11 @@ enum Procrastimate {
         let name: String
     }
 
+    struct Owner: Codable, Hashable, Sendable {
+        let id: String
+        let name: String
+    }
+
     /// An image is `{id, width, height}` and a file `{id, name, type, bytes}`; the server tells them apart by shape.
     struct Attachment: Codable, Hashable, Sendable {
         let id: String
@@ -89,42 +101,49 @@ enum Procrastimate {
         var bytes: Int?
     }
 
-    /// Where a task goes: the Inbox when `projectId` is nil, and the project's top, above its
-    /// sections, when `sectionId` is. `sectionName` is a section the app names that the project
-    /// lacks yet: the post creates it.
+    /// Where a task goes: the project's top when `sectionId` is nil. `sectionName` is a section the
+    /// app names that the project lacks yet: the post creates it. `space` is the owner's id for a
+    /// project shared with the poster, whose task lands in the owner's space.
     struct Place: Codable, Hashable, Sendable {
+        /// Optional only so a post queued by a version that could post to the Inbox still decodes.
         var projectId: String?
         var sectionId: String?
         var sectionName: String?
+        var space: String?
+    }
 
-        /// Where the picker opens: the app's `procrastimateProject` and its section when it names
-        /// one that is listed, else the last project posted to.
-        @MainActor static func starting(in projects: [Project], last: String?) -> Place {
+    /// The app's project and section, matched in the projects the poster may add to.
+    struct Destination: Hashable, Sendable {
+        let project: Project
+        let place: Place
+        /// The section's name, existing or about to be created.
+        var section: String? { project.sections.first { $0.id == place.sectionId }?.name ?? place.sectionName }
+        /// `Feedback / ProcrastiMate`, for the sheet, the toast, and the outbox.
+        var text: String { [project.name, section].compactMap { $0 }.joined(separator: " / ") }
+
+        /// The app's `procrastimateProject` by id, else by name ignoring case, the poster's own before
+        /// shared ones, and in it `procrastimateSection` by name ignoring case. The post creates a
+        /// missing section in the poster's own project. A guest cannot add sections, so in a shared
+        /// project it lands at the top instead.
+        static func find(project named: String, section: String?, in projects: [Project]) -> Destination? {
             let lower = { (text: String) in text.lowercased() }
-            guard let named = Feedback.procrastimateProject,
-                  let project = projects.first(where: { $0.id == named }) ?? projects.first(where: { lower($0.name) == lower(named) })
-            else { return Place(projectId: last) }
-            guard let name = Feedback.procrastimateSection?.trimmingCharacters(in: .whitespaces), !name.isEmpty else {
-                return Place(projectId: project.id)
+            guard let project = projects.first(where: { $0.id == named }) ?? projects.first(where: { lower($0.name) == lower(named) }) else { return nil }
+            var place = Place(projectId: project.id, space: project.owner?.id)
+            if let name = section?.trimmingCharacters(in: .whitespaces), !name.isEmpty {
+                if let existing = project.sections.first(where: { lower($0.name) == lower(name) }) {
+                    place.sectionId = existing.id
+                } else if project.owner == nil {
+                    place.sectionName = name
+                }
             }
-            if let section = project.sections.first(where: { lower($0.name) == lower(name) }) {
-                return Place(projectId: project.id, sectionId: section.id)
-            }
-            return Place(projectId: project.id, sectionName: name)
+            return Destination(project: project, place: place)
         }
     }
 
-    /// The projects from the last time the picker loaded them, so it opens filled.
+    /// The projects from the last time the sheet loaded them, so it can post offline.
     static var cachedProjects: [Project] {
-        get { UserDefaults.standard.data(forKey: "feedback.procrastimate.projects.v2").flatMap { try? JSONDecoder().decode([Project].self, from: $0) } ?? [] }
-        set { UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: "feedback.procrastimate.projects.v2") }
-    }
-
-    /// The project of the last post, or nil for the Inbox. Its section is not kept: a new post starts
-    /// at the project's top.
-    static var lastProject: String? {
-        get { UserDefaults.standard.string(forKey: "feedback.procrastimate.project") }
-        set { UserDefaults.standard.set(newValue, forKey: "feedback.procrastimate.project") }
+        get { UserDefaults.standard.data(forKey: "feedback.procrastimate.projects.v3").flatMap { try? JSONDecoder().decode([Project].self, from: $0) } ?? [] }
+        set { UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: "feedback.procrastimate.projects.v3") }
     }
 
     enum Failure: LocalizedError {
@@ -133,6 +152,7 @@ enum Procrastimate {
         case unreadable
         case imageTooLarge
         case fileTooLarge(String)
+        case noProject(String)
 
         var errorDescription: String? {
             switch self {
@@ -141,6 +161,7 @@ enum Procrastimate {
             case .unreadable: "ProcrastiMate sent a response Feedback could not read."
             case .imageTooLarge: "The image could not be made small enough to upload."
             case .fileTooLarge(let name): "\(name) is over the \(Procrastimate.fileMaxBytes / 1_000_000_000) GB ProcrastiMate keeps as one attachment."
+            case .noProject(let name): "ProcrastiMate has no project named \(name) that you can add to. Ask its owner to share it with you, with Can edit."
             }
         }
     }
@@ -176,26 +197,19 @@ enum Procrastimate {
             return (status, result as? Data)
         }
 
-        /// The space's projects and their sections in the app's order. `/api/view` is the only route
-        /// that lists them, and it carries every task too.
+        /// The poster's own projects in their order, then the ones shared with them to edit, each
+        /// with its sections.
         func projects() async throws -> [Project] {
-            struct View: Decodable {
-                struct Row: Decodable { let id: String; let name: String; let icon: String?; let order: Double; let createdAt: Double }
-                struct SectionRow: Decodable { let id: String; let projectId: String; let name: String; let order: Double; let createdAt: Double }
-                let projects: [Row]
-                let sections: [SectionRow]
-            }
-            let view: View = try decode(await send("GET", "api/view"))
-            let sections = Dictionary(grouping: view.sections.sorted { ($0.order, $0.createdAt) < ($1.order, $1.createdAt) }, by: \.projectId)
-            return view.projects.sorted { ($0.order, $0.createdAt) < ($1.order, $1.createdAt) }.map { row in
-                Project(id: row.id, name: row.name, icon: row.icon, sections: (sections[row.id] ?? []).map { Section(id: $0.id, name: $0.name) })
-            }
+            struct Answer: Decodable { let projects: [Project] }
+            let answer: Answer = try decode(await send("GET", "api/feedback/projects"))
+            return answer.projects
         }
 
         /// Stores one image size, or a file under the name and type it is served with. ProcrastiMate
         /// keeps the first bytes stored under an id, so sending them again is safe.
-        func put(id: String, key: String, data: Data, type: String, file: (name: String, type: String)? = nil) async throws {
+        func put(space: String?, id: String, key: String, data: Data, type: String, file: (name: String, type: String)? = nil) async throws {
             var query = ["id": id, "size": key]
+            if let space { query["space"] = space }
             if let file {
                 query["name"] = file.name
                 query["type"] = file.type
@@ -206,14 +220,15 @@ enum Procrastimate {
         /// Stores a file whole, or past `filePartBytes` as a multipart upload, as ProcrastiMate's own
         /// clients do. A retry begins the upload again: the server answers `upload: null` once the
         /// file is stored, and drops a second completion of the same id.
-        func putFile(id: String, data: Data, name: String, type: String) async throws {
+        func putFile(space: String?, id: String, data: Data, name: String, type: String) async throws {
             guard data.count > Procrastimate.filePartBytes else {
-                return try await put(id: id, key: "file", data: data, type: "application/octet-stream", file: (name, type))
+                return try await put(space: space, id: id, key: "file", data: data, type: "application/octet-stream", file: (name, type))
             }
             struct Begun: Decodable { let upload: String? }
             struct Part: Decodable { let etag: String }
             struct Completion: Encodable { let parts: [String] }
-            let query = ["id": id, "size": "file", "name": name, "type": type]
+            var query = ["id": id, "size": "file", "name": name, "type": type]
+            if let space { query["space"] = space }
             let begun: Begun = try decode(await send("POST", "api/images", query: query))
             guard let upload = begun.upload else { return }
             var etags: [String] = []
@@ -235,11 +250,12 @@ enum Procrastimate {
             struct Created: Decodable { let id: String }
             var sectionId = place.sectionId
             // Adding a section the project already has returns that one, so a retried post adds no second.
+            let space = place.space.map { ["space": $0] } ?? [:]
             if sectionId == nil, let projectId = place.projectId, let name = place.sectionName {
-                let section: Created = try decode(await send("POST", "api/sections", json: NewSection(projectId: projectId, name: name)))
+                let section: Created = try decode(await send("POST", "api/sections", query: space, json: NewSection(projectId: projectId, name: name)))
                 sectionId = section.id
             }
-            let task: Task = try decode(await send("POST", "api/tasks", json: NewTask(id: id, title: title, titleSuggestion: suggestion, projectId: place.projectId, sectionId: sectionId, attachments: attachments)))
+            let task: Task = try decode(await send("POST", "api/tasks", query: space, json: NewTask(id: id, title: title, titleSuggestion: suggestion, projectId: place.projectId, sectionId: sectionId, attachments: attachments)))
             guard task.id == id else {
                 throw Problem(message: "ProcrastiMate made a task under another id, so a retry would add a second one.", facts: [.init(label: "Task", value: "\(task.id), sent \(id)")])
             }
@@ -332,14 +348,12 @@ enum Procrastimate {
     }
 }
 
-/// Picks the project and the task's name, then hands the post to the outbox and closes.
+/// Names the task and shows where it goes, the app's one project and section, then hands the post
+/// to the outbox and closes.
 struct ProcrastimateSheet: View {
     let session: Session
     let close: () -> Void
     @State private var projects = Procrastimate.cachedProjects
-    @State private var place = Procrastimate.Place.starting(in: Procrastimate.cachedProjects, last: Procrastimate.lastProject)
-    /// Set once a row is tapped, so loading the projects never moves the pick.
-    @State private var chosen = false
     @State private var name: String
     @State private var loading = true
     @State private var loadProblem: Problem?
@@ -347,17 +361,21 @@ struct ProcrastimateSheet: View {
     @State private var saving = false
     private let outbox = Outbox.shared
     private let taskTitle: TaskTitle
+    private let project: String
+    private let section: String?
 
-    init(session: Session, close: @escaping () -> Void) {
+    init(session: Session, project: String, section: String?, close: @escaping () -> Void) {
         self.session = session
+        self.project = project
+        self.section = section
         self.close = close
         taskTitle = TaskTitle(session.capture, items: session.items)
         _name = State(initialValue: taskTitle.placeholder)
     }
 
-    static func controller(session: Session) -> UIViewController {
+    static func controller(session: Session, project: String) -> UIViewController {
         let host = UIHostingController<ProcrastimateSheet?>(rootView: nil)
-        host.rootView = ProcrastimateSheet(session: session) { [weak host] in host?.dismiss(animated: true) }
+        host.rootView = ProcrastimateSheet(session: session, project: project, section: Feedback.procrastimateSection) { [weak host] in host?.dismiss(animated: true) }
         host.overrideUserInterfaceStyle = .dark
         // The sheet's own background is drawn outside the controller's view, so it needs the style too.
         host.sheetPresentationController?.traitOverrides.userInterfaceStyle = .dark
@@ -366,13 +384,14 @@ struct ProcrastimateSheet: View {
     }
 
     private var title: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var destination: Procrastimate.Destination? { .find(project: project, section: section, in: projects) }
 
     var body: some View {
         NavigationStack {
             ScrollViewReader { scroll in
                 Form {
-                    // Above the project list, which can be longer than the sheet: an error under it
-                    // went unseen, and a failed post looked like a spinner that stopped.
+                    // Above the rest: an error under a long form went unseen, and a failed post looked like
+                    // a spinner that stopped.
                     Group {
                         if let saveProblem { ProblemSection(problem: saveProblem) }
                         if let loadProblem { ProblemSection(problem: loadProblem) }
@@ -385,36 +404,16 @@ struct ProcrastimateSheet: View {
                         TextField("Task name", text: $name).submitLabel(.done)
                     }
                     Section {
-                        let configured = Procrastimate.Place.starting(in: projects, last: nil)
-                        row("Inbox", systemImage: "tray", picked: place.projectId == nil) { pick(.init()) }
-                        ForEach(projects) { project in
-                            let pending = project.id == configured.projectId ? configured.sectionName : nil
-                            let open = project.id == place.projectId && (!project.sections.isEmpty || pending != nil)
-                            row(project.name, systemImage: project.systemImage, picked: project.id == place.projectId && !open) {
-                                pick(.init(projectId: project.id))
-                            }
-                            // The picked project lists its sections under it, as ProcrastiMate's own menus
-                            // do: its top first, as `No section`.
-                            if open {
-                                row("No section", systemImage: project.systemImage, picked: place.sectionId == nil && place.sectionName == nil, indented: true) {
-                                    pick(.init(projectId: project.id))
-                                }
-                                ForEach(project.sections) { section in
-                                    row(section.name, systemImage: "rectangle.split.1x2", picked: place.sectionId == section.id, indented: true) {
-                                        pick(.init(projectId: project.id, sectionId: section.id))
-                                    }
-                                }
-                                // The app's section, which the post creates.
-                                if let pending {
-                                    row("\(pending) (new)", systemImage: "rectangle.split.1x2", picked: place.sectionName == pending, indented: true) {
-                                        pick(.init(projectId: project.id, sectionName: pending))
-                                    }
-                                }
-                            }
+                        if let destination {
+                            DestinationRow(destination: destination)
+                        } else if loading {
+                            Label(project, systemImage: "number").foregroundStyle(.secondary)
+                        } else if loadProblem == nil {
+                            ProblemRows(problem: Problem(Procrastimate.Failure.noProject(project)))
                         }
                     } header: {
                         HStack {
-                            Text("Project")
+                            Text("Adds to")
                             if loading { ProgressView().controlSize(.mini) }
                         }
                     }
@@ -433,7 +432,7 @@ struct ProcrastimateSheet: View {
                     if saving {
                         ProgressView()
                     } else {
-                        Button("Add", action: save).disabled(title.isEmpty)
+                        Button("Add", action: save).disabled(title.isEmpty || destination == nil)
                     }
                 }
             }
@@ -444,47 +443,17 @@ struct ProcrastimateSheet: View {
         .task { await load() }
     }
 
-    private func pick(_ next: Procrastimate.Place) {
-        chosen = true
-        place = next
-    }
-
-    private func row(_ name: String, systemImage: String, picked: Bool, indented: Bool = false, pick: @escaping () -> Void) -> some View {
-        Button(action: pick) {
-            HStack {
-                Label(name, systemImage: systemImage)
-                Spacer()
-                if picked { Image(systemName: "checkmark").foregroundStyle(.tint).fontWeight(.semibold) }
-            }
-            .padding(.leading, indented ? 28 : 0)
-            .contentShape(.rect)
-        }
-        .foregroundStyle(.primary)
-        .accessibilityAddTraits(picked ? .isSelected : [])
-    }
-
     private func load() async {
         defer { loading = false }
         do {
             let loaded = try await Procrastimate.Client().projects()
             projects = loaded
             Procrastimate.cachedProjects = loaded
-            if !chosen { place = .starting(in: loaded, last: Procrastimate.lastProject) }
-            if let id = place.projectId {
-                if let project = loaded.first(where: { $0.id == id }) {
-                    if let section = place.sectionId, !project.sections.contains(where: { $0.id == section }) { place.sectionId = nil }
-                    if let name = place.sectionName, let existing = project.sections.first(where: { $0.name.lowercased() == name.lowercased() }) {
-                        place.sectionId = existing.id
-                        place.sectionName = nil
-                    }
-                } else {
-                    place = .init()
-                }
-            }
+            loadProblem = nil
         } catch {
             let problem = Problem(error)
             // Offline, the cached projects are enough to post, and the outbox sends later.
-            guard !problem.retryable || projects.isEmpty else { return }
+            guard !problem.retryable || destination == nil else { return }
             loadProblem = problem.with(before: [.init(label: "Step", value: "Loading the projects")], after: environment)
         }
     }
@@ -496,13 +465,11 @@ struct ProcrastimateSheet: View {
     /// Everything that needs no connection: the session, the image, and the files on disk. The
     /// outbox does the rest, so the sheet closes at once even offline.
     private func save() {
+        guard let destination else { return }
         saving = true
         saveProblem = nil
         let items = session.items
-        let place = place
-        let project = place.projectId.flatMap { id in projects.first { $0.id == id } }
-        let section = project?.sections.first { $0.id == place.sectionId }
-        let destination = [project?.name ?? "Inbox", section?.name ?? place.sectionName].compactMap { $0 }.joined(separator: " / ")
+        let place = destination.place
         let title = title
         let naming = title == taskTitle.placeholder ? taskTitle : nil
         let report = Data(session.compactJSON.utf8)
@@ -525,27 +492,52 @@ struct ProcrastimateSheet: View {
                     title: title,
                     naming: naming,
                     place: place,
-                    destination: destination,
+                    destination: destination.text,
                     image: .init(id: encoded.id, width: encoded.width, height: encoded.height),
                     report: .init(id: UUID().uuidString.lowercased(), name: "feedback.json", type: "application/json", bytes: report.count),
                     files: files.map(\.attachment),
                     createdAt: .now,
                     context: [
-                        .init(label: "Place", value: [project.map { "\($0.name) (\($0.id))" } ?? "Inbox", section.map { "\($0.name) (\($0.id))" } ?? place.sectionName.map { "\($0) (new)" }].compactMap { $0 }.joined(separator: " / ")),
+                        .init(label: "Place", value: [
+                            "\(destination.project.name) (\(destination.project.id))",
+                            place.sectionId.map { "\(destination.section ?? "") (\($0))" } ?? place.sectionName.map { "\($0) (new)" },
+                            destination.project.owner.map { "shared by \($0.name) (\($0.id))" },
+                        ].compactMap { $0 }.joined(separator: " / ")),
                         .init(label: "Image", value: "\(image.width) × \(image.height) px, sent as \(encoded.width) × \(encoded.height) JPEG of \(encoded.full.count) bytes, thumbnail \(encoded.thumb.count) bytes"),
                         .init(label: "Report", value: "\(report.count) bytes"),
                     ] + files.map { .init(label: $0.attachment.name ?? "", value: "\($0.data.count) bytes") } + environment
                 )
                 try await outbox.add(post, full: encoded.full, thumb: encoded.thumb, report: report, files: files)
-                Procrastimate.lastProject = project?.id
                 session.shared.formUnion(items)
-                session.toast = Toast(text: "Sending to \(destination) in ProcrastiMate…")
+                session.toast = Toast(text: "Sending to \(destination.text) in ProcrastiMate…")
                 close()
             } catch {
                 saveProblem = Problem(error).with(before: [.init(label: "Step", value: step)], after: environment)
                 saving = false
             }
         }
+    }
+}
+
+/// The project the post goes to, with its section and who shared it.
+private struct DestinationRow: View {
+    let destination: Procrastimate.Destination
+
+    var body: some View {
+        Label {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(destination.project.name)
+                if let section = destination.section {
+                    Text(destination.place.sectionName == nil ? section : "\(section) (new)").font(.footnote).foregroundStyle(.secondary)
+                }
+                if let owner = destination.project.owner {
+                    Text("Shared by \(owner.name)").font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+        } icon: {
+            Image(systemName: destination.project.systemImage)
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 

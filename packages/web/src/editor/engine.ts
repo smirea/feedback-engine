@@ -37,8 +37,9 @@ export type FeedbackOptions = {
    */
   threeFingerHold?: boolean;
   /**
-   * Adds ProcrastiMate to the Share menu. Pass `{ projects: ['Website'] }` to post through a popup on the
-   * ProcrastiMate web app (`/feedback`) using whoever is signed in there, with no token and no proxy.
+   * Adds ProcrastiMate to the Share menu. Pass `{ project: 'Website', section: 'Checkout' }` to post every capture
+   * there through a popup on the ProcrastiMate web app (`/feedback`) using whoever is signed in there, with no token
+   * and no proxy.
    */
   procrastimate?: ProcrastimateConfig;
   /**

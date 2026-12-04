@@ -5,6 +5,7 @@ import { annotatedImage } from "./image.ts";
 import {
   encodeTaskImages,
   procrastimateAppURL,
+  procrastimateProject,
   type ProcrastimateConfig,
 } from "./procrastimate.ts";
 import { postId } from "./webhook.ts";
@@ -163,6 +164,7 @@ export function openProcrastimatePopup({
   onclose?: () => void;
 }): { cancel: () => void } {
   const base = procrastimateAppURL(config);
+  const project = procrastimateProject(config);
   const expectedOrigin = new URL(base, location.href).origin;
   const nonce = postId();
   const url = `${base}/feedback?nonce=${encodeURIComponent(nonce)}`;
@@ -225,9 +227,10 @@ export function openProcrastimatePopup({
               title,
               titleSuggestion,
               app,
-              project: config.project,
+              project,
               section: config.section,
-              projects: config.projects,
+              // A popup deployed before it took one project offers each of these in a picker.
+              projects: project ? [project] : [],
               space: config.space,
               image,
               report,

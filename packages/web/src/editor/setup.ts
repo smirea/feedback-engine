@@ -1,6 +1,7 @@
 import { mount, unmount } from "svelte";
 import { checkFiles } from "../dom/files.ts";
 import { watchHold } from "../dom/hold.ts";
+import { procrastimateProject } from "../dom/procrastimate.ts";
 import { hostAttribute } from "../dom/tags.ts";
 import type { FeedbackReport } from "../core/index.ts";
 import { defaultShortcut, Engine, matchesShortcut, type FeedbackOptions } from "./engine.ts";
@@ -56,9 +57,9 @@ export function setupFeedbackEngine(options: FeedbackOptions = {}): FeedbackEngi
   }
   current?.destroy();
 
-  if (options.procrastimate && !options.procrastimate.projects?.length)
+  if (options.procrastimate && !procrastimateProject(options.procrastimate))
     throw new Error(
-      "setupFeedbackEngine({ procrastimate }) needs the projects Feedback may post to, by name or id.",
+      "setupFeedbackEngine({ procrastimate }) needs the project Feedback posts to, by name or id.",
     );
   checkFiles(options.files ?? []);
   const engine = new Engine(options);
