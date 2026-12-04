@@ -32,7 +32,10 @@ enum Procrastimate {
         let icon: String?
         /// Who shared the project, or nil for the poster's own.
         let owner: Owner?
-        /// In the project's order.
+        /// Whether a task may land in no section. False for a project shared by its sections, which
+        /// takes one only in them. Nil from a server before it said, which listed no such project.
+        let top: Bool?
+        /// The sections a task may land in, in the project's order.
         let sections: [Section]
 
         /// ProcrastiMate's own SF Symbol for each of its icon names (`ProjectIcons.swift` there). A
@@ -122,21 +125,28 @@ enum Procrastimate {
         var text: String { [project.name, section].compactMap { $0 }.joined(separator: " / ") }
 
         /// The app's `procrastimateProject` by id, else by name ignoring case, the poster's own before
-        /// shared ones, and in it `procrastimateSection` by name ignoring case. The post creates a
-        /// missing section in the poster's own project. A guest cannot add sections, so in a shared
-        /// project it lands at the top instead.
-        static func find(project named: String, section: String?, in projects: [Project]) -> Destination? {
+        /// shared ones, and in it `procrastimateSection` by name ignoring case, as ProcrastiMate's web
+        /// popup finds it. The post creates a missing section in the poster's own project. A guest
+        /// cannot add sections, so a shared project without it takes the post at its top, or in its
+        /// only section when shared by its sections. Nil with the reason when the poster cannot post.
+        static func find(project named: String, section: String?, in projects: [Project]) -> Result<Destination, Procrastimate.Failure> {
             let lower = { (text: String) in text.lowercased() }
-            guard let project = projects.first(where: { $0.id == named }) ?? projects.first(where: { lower($0.name) == lower(named) }) else { return nil }
-            var place = Place(projectId: project.id, space: project.owner?.id)
-            if let name = section?.trimmingCharacters(in: .whitespaces), !name.isEmpty {
-                if let existing = project.sections.first(where: { lower($0.name) == lower(name) }) {
-                    place.sectionId = existing.id
-                } else if project.owner == nil {
-                    place.sectionName = name
-                }
+            guard let project = projects.first(where: { $0.id == named }) ?? projects.first(where: { lower($0.name) == lower(named) }) else {
+                return .failure(.noProject(named))
             }
-            return Destination(project: project, place: place)
+            let place = Place(projectId: project.id, space: project.owner?.id)
+            let name = section?.trimmingCharacters(in: .whitespaces) ?? ""
+            if let existing = project.sections.first(where: { !name.isEmpty && lower($0.name) == lower(name) }) {
+                return .success(Destination(project: project, place: Place(projectId: project.id, sectionId: existing.id, space: place.space)))
+            }
+            if !name.isEmpty, project.owner == nil {
+                return .success(Destination(project: project, place: Place(projectId: project.id, sectionName: name, space: place.space)))
+            }
+            if project.top ?? true { return .success(Destination(project: project, place: place)) }
+            if project.sections.count == 1 {
+                return .success(Destination(project: project, place: Place(projectId: project.id, sectionId: project.sections[0].id, space: place.space)))
+            }
+            return .failure(.onlySections(project: project.name, sections: project.sections.map(\.name), section: name.isEmpty ? nil : name))
         }
     }
 
@@ -153,6 +163,7 @@ enum Procrastimate {
         case imageTooLarge
         case fileTooLarge(String)
         case noProject(String)
+        case onlySections(project: String, sections: [String], section: String?)
 
         var errorDescription: String? {
             switch self {
@@ -162,6 +173,8 @@ enum Procrastimate {
             case .imageTooLarge: "The image could not be made small enough to upload."
             case .fileTooLarge(let name): "\(name) is over the \(Procrastimate.fileMaxBytes / 1_000_000_000) GB ProcrastiMate keeps as one attachment."
             case .noProject(let name): "ProcrastiMate has no project named \(name) that you can add to. Ask its owner to share it with you, with Can edit."
+            case let .onlySections(project, sections, section):
+                "You can add to \(project) only in \(sections.joined(separator: ", "))\(section.map { ", not in \($0)" } ?? ""). Ask its owner to share that section with you, with Can edit."
             }
         }
     }
@@ -384,7 +397,8 @@ struct ProcrastimateSheet: View {
     }
 
     private var title: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var destination: Procrastimate.Destination? { .find(project: project, section: section, in: projects) }
+    private var found: Result<Procrastimate.Destination, Procrastimate.Failure> { Procrastimate.Destination.find(project: project, section: section, in: projects) }
+    private var destination: Procrastimate.Destination? { try? found.get() }
 
     var body: some View {
         NavigationStack {
@@ -408,8 +422,8 @@ struct ProcrastimateSheet: View {
                             DestinationRow(destination: destination)
                         } else if loading {
                             Label(project, systemImage: "number").foregroundStyle(.secondary)
-                        } else if loadProblem == nil {
-                            ProblemRows(problem: Problem(Procrastimate.Failure.noProject(project)))
+                        } else if loadProblem == nil, case let .failure(failure) = found {
+                            ProblemRows(problem: Problem(failure))
                         }
                     } header: {
                         HStack {

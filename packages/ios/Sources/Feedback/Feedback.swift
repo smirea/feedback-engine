@@ -54,7 +54,7 @@ public enum Feedback {
     /// The section of `procrastimateProject` every post goes to, by name ignoring case, or the
     /// project's top when nil. When the poster's own project has no section by that name yet, the
     /// post creates it. A guest cannot add sections, so a shared project lacking it gets the post at
-    /// its top.
+    /// its top, or in the only section shared with the poster when it was shared by its sections.
     public static var procrastimateSection: String?
 
     /// The Share menu entries that also get a button beside Share, by name, in this order:

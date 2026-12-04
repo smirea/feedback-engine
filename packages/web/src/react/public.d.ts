@@ -50,7 +50,7 @@ export type FeedbackOptions = {
     /**
      * The section of `project` every post goes to, by name (ignoring case), or the project's top without it. When the
      * poster's own project has no section by that name yet, posting creates it. A guest cannot add sections, so a shared
-     * project lacking it gets the post at its top.
+     * project lacking it gets the post at its top, or in the only section shared with the poster.
      */
     section?: string;
     /** @deprecated Name the one project in `project`. Without `project`, posts go to the first of these. */
