@@ -44,26 +44,41 @@ enum CardLayout {
     static let cropFar: CGFloat = 1
     static let cropMinimum: CGFloat = 480
 
-    /// The columns of a capture the image export shows: the boxes' span with at least `cropNear` of
-    /// its width beside it on each side, and at most `cropFar`, but never under `cropMinimum` points
-    /// wide, so a phone screen is always shown whole. A side whose margin is cut short by the
-    /// screen's edge gives the rest to the other side. Each edge goes where it cuts the fewest nodes,
-    /// and of those the farthest out at a node's edge, so a component near the boxes is shown whole.
-    /// Only nodes that start above where the shot may be cut count.
+    /// The columns of a capture the image export shows. Each box first grows to the widest node
+    /// around it that is at most half the screen wide and no wider than the boxes' span with
+    /// `cropFar` of it on both sides, so the component a box sits in is shown whole. The grown span
+    /// then keeps at least `cropNear` of its width beside it on each side, and at most `cropFar`,
+    /// but never under `cropMinimum` points wide, so a phone screen is always shown whole. A side
+    /// whose margin is cut short by the screen's edge gives the rest to the other side. Each edge
+    /// goes where it splits the fewest nodes that are not as wide as the whole span, and of those
+    /// the nearest the span, so an edge moves out only to show a node whole. Only nodes that start
+    /// above where the shot may be cut count.
     static func crop(marked: [CGRect], nodes: [CGRect], screen: CGSize, viewport: CGFloat) -> (x: CGFloat, width: CGFloat) {
-        guard let left = marked.map(\.minX).min(), let right = marked.map(\.maxX).max(), screen.width > cropMinimum else {
+        guard let markLeft = marked.map(\.minX).min(), let markRight = marked.map(\.maxX).max(), screen.width > cropMinimum else {
             return (0, screen.width)
         }
-        let span = right - left
-        let least = max(span * cropNear, (cropMinimum - span) / 2)
-        let most = max(span * cropFar, least * 2)
+        func margins(_ span: CGFloat) -> (least: CGFloat, most: CGFloat) {
+            let least = max(span * cropNear, (cropMinimum - span) / 2)
+            return (least, max(span * cropFar, least * 2))
+        }
         let bottom = max(viewport, (marked.map(\.maxY).max() ?? 0) + viewport / 2)
         let shown = nodes.filter { $0.minY < bottom && $0.width > 0 && $0.height > 0 }
-        func crossed(_ x: CGFloat) -> Int { shown.filter { $0.minX < x - 0.5 && $0.maxX > x + 0.5 }.count }
+        let marks = markRight - markLeft
+        let widest = min(screen.width / 2, marks + margins(marks).most * 2)
+        let grown = marked.map { mark in
+            shown.filter {
+                $0.width <= widest && $0.minX <= mark.minX + 0.5 && $0.minY <= mark.minY + 0.5
+                    && $0.maxX >= mark.maxX - 0.5 && $0.maxY >= mark.maxY - 0.5
+            }.reduce(mark) { chosen, frame in frame.width > chosen.width ? frame : chosen }
+        }
+        let left = grown.map(\.minX).min()!, right = grown.map(\.maxX).max()!
+        let (least, most) = margins(right - left)
+        let splitting = shown.filter { $0.minX > left + 0.5 || $0.maxX < right - 0.5 }
+        func crossed(_ x: CGFloat) -> Int { splitting.filter { $0.minX < x - 0.5 && $0.maxX > x + 0.5 }.count }
         func best(_ candidates: [CGFloat], outward: CGFloat) -> CGFloat {
             candidates.dropFirst().reduce(candidates[0]) { chosen, x in
                 let difference = crossed(x) - crossed(chosen)
-                return difference < 0 || (difference == 0 && (x - chosen) * outward > 0) ? x : chosen
+                return difference < 0 || (difference == 0 && (chosen - x) * outward > 0) ? x : chosen
             }
         }
         let leftExtra = max(0, least - (screen.width - right))

@@ -15,28 +15,47 @@ export const cards = {
 export const cropping = { near: 0.2, far: 1, minimum: 480 };
 
 /**
- * The columns of a capture the image export shows: the boxes' span with at least `near` of its width beside it on each
- * side, and at most `far`, but never under `minimum` points wide, so a phone screen is always shown whole. A side whose
- * margin is cut short by the screen's edge gives the rest to the other side. Each edge goes where it cuts the fewest
- * nodes, and of those the farthest out at a node's edge, so a component near the boxes is shown whole. Only nodes that
+ * The columns of a capture the image export shows. Each box first grows to the widest node around it that is at most
+ * half the screen wide and no wider than the boxes' span with `far` of it on both sides, so the component a box sits in
+ * is shown whole. The grown span then keeps at least `near` of its width beside it on each side, and at most `far`, but
+ * never under `minimum` points wide, so a phone screen is always shown whole. A side whose margin is cut short by the
+ * screen's edge gives the rest to the other side. Each edge goes where it splits the fewest nodes that are not as wide
+ * as the whole span, and of those the nearest the span, so an edge moves out only to show a node whole. Only nodes that
  * start above where the shot may be cut count.
  */
 export function crop(marked: Frame[], nodes: Frame[], screen: Size, viewport: number) {
   const { near, far, minimum } = cropping;
   if (!marked.length || screen.width <= minimum) return { x: 0, width: screen.width };
-  const left = Math.min(...marked.map((frame) => frame.x));
-  const right = Math.max(...marked.map((frame) => frame.x + frame.width));
-  const span = right - left;
-  const least = Math.max(span * near, (minimum - span) / 2);
-  const most = Math.max(span * far, least * 2);
+  const margins = (span: number) => {
+    const least = Math.max(span * near, (minimum - span) / 2);
+    return { least, most: Math.max(span * far, least * 2) };
+  };
   const bottom = Math.max(viewport, ...marked.map((frame) => frame.y + frame.height + viewport / 2));
   const shown = nodes.filter((frame) => frame.y < bottom && frame.width > 0 && frame.height > 0);
+  const marks = Math.max(...marked.map((frame) => frame.x + frame.width)) - Math.min(...marked.map((frame) => frame.x));
+  const widest = Math.min(screen.width / 2, marks + margins(marks).most * 2);
+  const grown = marked.map((mark) =>
+    shown
+      .filter(
+        (frame) =>
+          frame.width <= widest &&
+          frame.x <= mark.x + 0.5 &&
+          frame.y <= mark.y + 0.5 &&
+          frame.x + frame.width >= mark.x + mark.width - 0.5 &&
+          frame.y + frame.height >= mark.y + mark.height - 0.5,
+      )
+      .reduce((chosen, frame) => (frame.width > chosen.width ? frame : chosen), mark),
+  );
+  const left = Math.min(...grown.map((frame) => frame.x));
+  const right = Math.max(...grown.map((frame) => frame.x + frame.width));
+  const { least, most } = margins(right - left);
+  const splitting = shown.filter((frame) => frame.x > left + 0.5 || frame.x + frame.width < right - 0.5);
   const crossed = (x: number) =>
-    shown.filter((frame) => frame.x < x - 0.5 && frame.x + frame.width > x + 0.5).length;
+    splitting.filter((frame) => frame.x < x - 0.5 && frame.x + frame.width > x + 0.5).length;
   const best = (candidates: number[], outward: number) =>
     candidates.reduce((chosen, x) => {
       const difference = crossed(x) - crossed(chosen);
-      return difference < 0 || (difference === 0 && (x - chosen) * outward > 0) ? x : chosen;
+      return difference < 0 || (difference === 0 && (chosen - x) * outward > 0) ? x : chosen;
     });
   const leftExtra = Math.max(0, least - (screen.width - right));
   const rightExtra = Math.max(0, least - left);
