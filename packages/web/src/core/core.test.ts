@@ -4,6 +4,7 @@ import {
   Annotations,
   buildTree,
   captureRange,
+  crop,
   cut,
   describe,
   hitTest,
@@ -534,6 +535,9 @@ test("the shared fixture gives the same answers as on iOS", () => {
       ),
     ),
   ).toEqual(expected.cards);
+  expect(
+    fixture.crops.map((case_) => crop(case_.marked, case_.nodes, case_.screen, case_.viewport)),
+  ).toEqual(expected.crops);
   const name = taskTitle(capture, annotations.items);
   expect({
     placeholder: name.placeholder,

@@ -12,6 +12,66 @@ export const cards = {
   watermark: 13,
 };
 
+export const cropping = { near: 0.2, far: 1, minimum: 480 };
+
+/**
+ * The columns of a capture the image export shows: the boxes' span with at least `near` of its width beside it on each
+ * side, and at most `far`, but never under `minimum` points wide, so a phone screen is always shown whole. A side whose
+ * margin is cut short by the screen's edge gives the rest to the other side. Each edge goes where it cuts the fewest
+ * nodes, and of those the farthest out at a node's edge, so a component near the boxes is shown whole. Only nodes that
+ * start above where the shot may be cut count.
+ */
+export function crop(marked: Frame[], nodes: Frame[], screen: Size, viewport: number) {
+  const { near, far, minimum } = cropping;
+  if (!marked.length || screen.width <= minimum) return { x: 0, width: screen.width };
+  const left = Math.min(...marked.map((frame) => frame.x));
+  const right = Math.max(...marked.map((frame) => frame.x + frame.width));
+  const span = right - left;
+  const least = Math.max(span * near, (minimum - span) / 2);
+  const most = Math.max(span * far, least * 2);
+  const bottom = Math.max(viewport, ...marked.map((frame) => frame.y + frame.height + viewport / 2));
+  const shown = nodes.filter((frame) => frame.y < bottom && frame.width > 0 && frame.height > 0);
+  const crossed = (x: number) =>
+    shown.filter((frame) => frame.x < x - 0.5 && frame.x + frame.width > x + 0.5).length;
+  const best = (candidates: number[], outward: number) =>
+    candidates.reduce((chosen, x) => {
+      const difference = crossed(x) - crossed(chosen);
+      return difference < 0 || (difference === 0 && (x - chosen) * outward > 0) ? x : chosen;
+    });
+  const leftExtra = Math.max(0, least - (screen.width - right));
+  const rightExtra = Math.max(0, least - left);
+
+  const leftNear = left - least - leftExtra;
+  const leftFar = Math.max(0, left - most - leftExtra);
+  const start =
+    leftNear <= 0
+      ? 0
+      : best(
+          [
+            leftNear,
+            ...(leftFar === 0 ? [0] : []),
+            ...shown.map((frame) => frame.x).filter((x) => x >= leftFar && x < leftNear),
+          ],
+          -1,
+        );
+  const rightNear = right + least + rightExtra;
+  const rightFar = Math.min(screen.width, right + most + rightExtra);
+  const end =
+    rightNear >= screen.width
+      ? screen.width
+      : best(
+          [
+            rightNear,
+            ...(rightFar === screen.width ? [screen.width] : []),
+            ...shown
+              .map((frame) => frame.x + frame.width)
+              .filter((x) => x > rightNear && x <= rightFar),
+          ],
+          1,
+        );
+  return { x: start, width: end - start };
+}
+
 export type Card = { isLeft: boolean; origin: Point };
 /** `watermark` is the top-left of a column-wide strip `cards.watermark` tall, aligned to its left or right edge. */
 export type Layout = {

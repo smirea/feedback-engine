@@ -40,6 +40,48 @@ enum CardLayout {
 
     private enum Columns { case both, left, right }
 
+    static let cropNear: CGFloat = 0.2
+    static let cropFar: CGFloat = 1
+    static let cropMinimum: CGFloat = 480
+
+    /// The columns of a capture the image export shows: the boxes' span with at least `cropNear` of
+    /// its width beside it on each side, and at most `cropFar`, but never under `cropMinimum` points
+    /// wide, so a phone screen is always shown whole. A side whose margin is cut short by the
+    /// screen's edge gives the rest to the other side. Each edge goes where it cuts the fewest nodes,
+    /// and of those the farthest out at a node's edge, so a component near the boxes is shown whole.
+    /// Only nodes that start above where the shot may be cut count.
+    static func crop(marked: [CGRect], nodes: [CGRect], screen: CGSize, viewport: CGFloat) -> (x: CGFloat, width: CGFloat) {
+        guard let left = marked.map(\.minX).min(), let right = marked.map(\.maxX).max(), screen.width > cropMinimum else {
+            return (0, screen.width)
+        }
+        let span = right - left
+        let least = max(span * cropNear, (cropMinimum - span) / 2)
+        let most = max(span * cropFar, least * 2)
+        let bottom = max(viewport, (marked.map(\.maxY).max() ?? 0) + viewport / 2)
+        let shown = nodes.filter { $0.minY < bottom && $0.width > 0 && $0.height > 0 }
+        func crossed(_ x: CGFloat) -> Int { shown.filter { $0.minX < x - 0.5 && $0.maxX > x + 0.5 }.count }
+        func best(_ candidates: [CGFloat], outward: CGFloat) -> CGFloat {
+            candidates.dropFirst().reduce(candidates[0]) { chosen, x in
+                let difference = crossed(x) - crossed(chosen)
+                return difference < 0 || (difference == 0 && (x - chosen) * outward > 0) ? x : chosen
+            }
+        }
+        let leftExtra = max(0, least - (screen.width - right))
+        let rightExtra = max(0, least - left)
+
+        let leftNear = left - least - leftExtra
+        let leftFar = max(0, left - most - leftExtra)
+        let start = leftNear <= 0 ? 0 : best(
+            [leftNear] + (leftFar == 0 ? [0] : []) + shown.map(\.minX).filter { $0 >= leftFar && $0 < leftNear }, outward: -1
+        )
+        let rightNear = right + least + rightExtra
+        let rightFar = min(screen.width, right + most + rightExtra)
+        let end = rightNear >= screen.width ? screen.width : best(
+            [rightNear] + (rightFar == screen.width ? [screen.width] : []) + shown.map(\.maxX).filter { $0 > rightNear && $0 <= rightFar }, outward: 1
+        )
+        return (start, end - start)
+    }
+
     /// `targets` and `references` are frames in the capture; the layout's frames are in the image.
     static func place(
         targets: [CGRect], heights: [CGFloat], screen: CGSize, environmentHeight: CGFloat, viewport: CGFloat, references: [CGRect] = []
@@ -239,12 +281,18 @@ enum AnnotatedImage {
             let color = Palette.uiColor(annotations.colorIndex(of: item.target))
             return (
                 number: annotations.number(of: item.target), color: color, text: text, footer: footer,
-                body: body, height: body + footerHeight, frame: node.frame
+                body: body, height: body + footerHeight, target: item.target
             )
         }
+        let columns = CardLayout.crop(
+            marked: (cards.map(\.target) + annotations.used.map(\.target)).map { capture.nodes[$0].frame },
+            nodes: capture.nodes.dropFirst().map(\.frame), screen: capture.screen, viewport: capture.visible.height
+        )
+        func cropped(_ target: Int) -> CGRect { capture.nodes[target].frame.offsetBy(dx: -columns.x, dy: 0) }
         let layout = CardLayout.place(
-            targets: cards.map(\.frame), heights: cards.map(\.height), screen: capture.screen, environmentHeight: environmentHeight,
-            viewport: capture.visible.height, references: annotations.used.map { capture.nodes[$0.target].frame }
+            targets: cards.map { cropped($0.target) }, heights: cards.map(\.height),
+            screen: CGSize(width: columns.width, height: capture.screen.height), environmentHeight: environmentHeight,
+            viewport: capture.visible.height, references: annotations.used.map { cropped($0.target) }
         )
         let shot = layout.shot
         let size = layout.size
@@ -258,14 +306,14 @@ enum AnnotatedImage {
             let frame = UIBezierPath(roundedRect: shot, cornerRadius: 12)
             context.cgContext.saveGState()
             frame.addClip()
-            UIImage(cgImage: capture.image, scale: capture.scale, orientation: .up).draw(in: CGRect(origin: shot.origin, size: capture.screen))
+            UIImage(cgImage: capture.image, scale: capture.scale, orientation: .up).draw(in: CGRect(origin: CGPoint(x: shot.minX - columns.x, y: shot.minY), size: capture.screen))
             context.cgContext.restoreGState()
             UIColor(white: 0.8, alpha: 1).setStroke()
             frame.lineWidth = 1
             frame.stroke()
 
             for (card, placement) in zip(cards, layout.cards) {
-                let target = card.frame.offsetBy(dx: shot.minX, dy: shot.minY)
+                let target = cropped(card.target).offsetBy(dx: shot.minX, dy: shot.minY)
                 let box = UIBezierPath(roundedRect: target.insetBy(dx: -1, dy: -1), cornerRadius: 4)
                 box.lineWidth = stroke
                 box.setLineDash([6, 4], count: 2, phase: 0)
@@ -292,7 +340,7 @@ enum AnnotatedImage {
             let flagged = Set(annotations.items.map(\.target))
             for reference in annotations.used {
                 let color = Palette.uiColor(annotations.colorIndex(of: reference.target))
-                let target = capture.nodes[reference.target].frame.offsetBy(dx: shot.minX, dy: shot.minY)
+                let target = cropped(reference.target).offsetBy(dx: shot.minX, dy: shot.minY)
                 if !flagged.contains(reference.target) {
                     let box = UIBezierPath(roundedRect: target.insetBy(dx: -1, dy: -1), cornerRadius: 4)
                     box.lineWidth = stroke
@@ -326,7 +374,7 @@ enum AnnotatedImage {
                     with: CGRect(x: rect.minX + padding, y: rect.minY + card.body + footerPadding, width: column - padding * 2, height: card.height - card.body - footerPadding * 2),
                     options: [.usesLineFragmentOrigin], context: nil
                 )
-                drawDot(CardLayout.connector(placement, to: card.frame.offsetBy(dx: shot.minX, dy: shot.minY)).start, color: card.color)
+                drawDot(CardLayout.connector(placement, to: cropped(card.target).offsetBy(dx: shot.minX, dy: shot.minY)).start, color: card.color)
             }
 
             environment.draw(with: CGRect(origin: layout.environment, size: CGSize(width: column, height: environmentHeight)), options: [.usesLineFragmentOrigin], context: nil)

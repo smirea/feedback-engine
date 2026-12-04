@@ -1,6 +1,7 @@
 import {
   cards as metrics,
   connector,
+  crop,
   nearestSource,
   paletteColor,
   place,
@@ -322,23 +323,35 @@ export function annotatedImage(
     const body = Math.max(heightOf(text), badgeSize) + padding * 2;
     const footerHeight = heightOf(footer) + footerPadding * 2;
     return {
+      target: item.target,
       number: annotations.number(item.target),
       color: paletteColor(annotations.colorIndex(item.target)),
       text,
       footer,
       body,
       height: body + footerHeight,
-      frame: node.frame,
     };
   });
 
-  const placed = place(
-    items.map((item) => item.frame),
-    items.map((item) => item.height),
+  const columns = crop(
+    [...items.map((item) => item.target), ...annotations.used.map((reference) => reference.target)].map(
+      (target) => capture.nodes[target]!.frame,
+    ),
+    capture.nodes.slice(1).map((node) => node.frame),
     capture.size,
+    capture.visible.height,
+  );
+  const cropped = (target: number) => {
+    const { frame } = capture.nodes[target]!;
+    return { ...frame, x: frame.x - columns.x };
+  };
+  const placed = place(
+    items.map((item) => cropped(item.target)),
+    items.map((item) => item.height),
+    { width: columns.width, height: capture.size.height },
     environmentHeight,
     capture.visible.height,
-    annotations.used.map((reference) => capture.nodes[reference.target]!.frame),
+    annotations.used.map((reference) => cropped(reference.target)),
   );
   const { shot, size } = placed;
   const exportScale = Math.min(pixelRatio, Math.sqrt(pixelBudget / (size.width * size.height)));
@@ -351,7 +364,7 @@ export function annotatedImage(
   context.save();
   roundedRect(context, shot, 12);
   context.clip();
-  picture.draw(context, { x: 0, y: 0, width: shot.width, height: shot.height }, shot, 1);
+  picture.draw(context, { x: columns.x, y: 0, width: shot.width, height: shot.height }, shot, 1);
   context.restore();
   roundedRect(context, shot, 12);
   context.lineWidth = 1;
@@ -360,7 +373,7 @@ export function annotatedImage(
 
   const inShot = (frame: Frame) => ({ ...frame, x: frame.x + shot.x, y: frame.y + shot.y });
   for (const [index, item] of items.entries()) {
-    const target = inShot(item.frame);
+    const target = inShot(cropped(item.target));
     dashedBox(context, target, item.color);
     const { start, control1, control2, end } = connector(placed.cards[index]!, target);
     context.beginPath();
@@ -378,7 +391,7 @@ export function annotatedImage(
 
   for (const reference of annotations.used) {
     const color = paletteColor(annotations.colorIndex(reference.target));
-    const target = inShot(capture.nodes[reference.target]!.frame);
+    const target = inShot(cropped(reference.target));
     if (!flagged.has(reference.target)) dashedBox(context, target, color);
     referenceTag(context, tag(reference), color, { x: target.x + target.width, y: target.y }, shot);
   }
@@ -407,7 +420,7 @@ export function annotatedImage(
       x: origin.x + padding,
       y: origin.y + item.body + footerPadding,
     });
-    dot(context, connector(placed.cards[index]!, inShot(item.frame)).start, item.color);
+    dot(context, connector(placed.cards[index]!, inShot(cropped(item.target))).start, item.color);
   }
 
   drawText(context, environment, placed.environment);

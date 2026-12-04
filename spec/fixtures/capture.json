@@ -450,6 +450,71 @@
       ]
     }
   ],
+  "crops": [
+    {
+      "name": "a phone screen is shown whole",
+      "screen": { "width": 393, "height": 852 },
+      "viewport": 852,
+      "marked": [
+        { "x": 17, "y": 500, "width": 77, "height": 28 }
+      ],
+      "nodes": [
+        { "x": 0, "y": 0, "width": 393, "height": 852 },
+        { "x": 0, "y": 480, "width": 393, "height": 60 },
+        { "x": 17, "y": 500, "width": 77, "height": 28 }
+      ]
+    },
+    {
+      "name": "a settings panel on a wide page, cut beside the panel and in the empty space of the page",
+      "screen": { "width": 1759, "height": 1089 },
+      "viewport": 1089,
+      "marked": [
+        { "x": 345, "y": 230, "width": 270, "height": 22 },
+        { "x": 345, "y": 540, "width": 120, "height": 24 },
+        { "x": 345, "y": 830, "width": 270, "height": 30 }
+      ],
+      "nodes": [
+        { "x": 320, "y": 20, "width": 1440, "height": 1040 },
+        { "x": 330, "y": 30, "width": 300, "height": 1010 },
+        { "x": 345, "y": 50, "width": 270, "height": 30 },
+        { "x": 345, "y": 230, "width": 270, "height": 22 },
+        { "x": 345, "y": 540, "width": 120, "height": 24 },
+        { "x": 345, "y": 830, "width": 270, "height": 30 },
+        { "x": 640, "y": 30, "width": 1110, "height": 1010 },
+        { "x": 940, "y": 70, "width": 670, "height": 40 },
+        { "x": 945, "y": 240, "width": 660, "height": 60 }
+      ]
+    },
+    {
+      "name": "a box by the screen's left edge gives the margin it cannot use to the right",
+      "screen": { "width": 1280, "height": 800 },
+      "viewport": 800,
+      "marked": [
+        { "x": 10, "y": 100, "width": 60, "height": 30 }
+      ],
+      "nodes": [
+        { "x": 0, "y": 0, "width": 1280, "height": 800 },
+        { "x": 10, "y": 100, "width": 60, "height": 30 },
+        { "x": 0, "y": 90, "width": 1280, "height": 50 }
+      ]
+    },
+    {
+      "name": "each edge moves out to the cut within reach that splits the fewest components",
+      "screen": { "width": 1440, "height": 900 },
+      "viewport": 900,
+      "marked": [
+        { "x": 700, "y": 300, "width": 100, "height": 40 }
+      ],
+      "nodes": [
+        { "x": 0, "y": 0, "width": 1440, "height": 900 },
+        { "x": 450, "y": 200, "width": 520, "height": 300 },
+        { "x": 700, "y": 300, "width": 100, "height": 40 },
+        { "x": 460, "y": 360, "width": 500, "height": 20 },
+        { "x": 380, "y": 600, "width": 300, "height": 20 },
+        { "x": 960, "y": 250, "width": 150, "height": 30 }
+      ]
+    }
+  ],
   "expected": {
     "hitTests": [6, 4, 1, 15, 17, 2, 5],
     "similar": [[10], [8, 12], [7, 11], [], []],
@@ -951,6 +1016,12 @@
           "height": 900
         }
       }
+    ],
+    "crops": [
+      { "x": 0, "width": 393 },
+      { "x": 240, "width": 480 },
+      { "x": 0, "width": 480 },
+      { "x": 380, "width": 730 }
     ],
     "taskTitle": {
       "placeholder": "Groceries Feedback: 4 changes",

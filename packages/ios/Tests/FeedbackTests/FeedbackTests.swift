@@ -818,6 +818,17 @@ private struct Fixture: Decodable {
         let references: [Rect]
     }
 
+    struct Crop: Decodable {
+        let name: String
+        let screen: Size
+        let viewport: CGFloat
+        let marked, nodes: [Rect]
+    }
+
+    struct Columns: Decodable {
+        let x, width: CGFloat
+    }
+
     struct Layout: Decodable {
         struct Card: Decodable {
             let isLeft: Bool
@@ -840,6 +851,7 @@ private struct Fixture: Decodable {
         let similar: [[Int]]
         let colorIndexes: [Int]
         let cards: [Layout]
+        let crops: [Columns]
         let taskTitle: Title
     }
 
@@ -854,6 +866,7 @@ private struct Fixture: Decodable {
     let similar: [Int]
     let segments: String
     let cards: [Cards]
+    let crops: [Crop]
     let expected: Expected
 }
 
@@ -920,6 +933,15 @@ private struct Fixture: Decodable {
         let watermark = wanted.watermark
         #expect(layout.watermark == .init(isLeft: watermark.isLeft, origin: CGPoint(x: watermark.origin.x, y: watermark.origin.y)), "\(cards.name)")
         #expect(layout.size == CGSize(width: wanted.size.width, height: wanted.size.height), "\(cards.name)")
+    }
+
+    #expect(fixture.crops.count == fixture.expected.crops.count)
+    for (crop, wanted) in zip(fixture.crops, fixture.expected.crops) {
+        let columns = CardLayout.crop(
+            marked: crop.marked.map(\.cgRect), nodes: crop.nodes.map(\.cgRect),
+            screen: CGSize(width: crop.screen.width, height: crop.screen.height), viewport: crop.viewport
+        )
+        #expect(columns.x == wanted.x && columns.width == wanted.width, "\(crop.name)")
     }
 
     let title = TaskTitle(capture, items: annotations.items)
