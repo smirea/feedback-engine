@@ -1,5 +1,16 @@
 # @stefan.inc/feedback-engine
 
+## 1.14.0
+
+### Minor Changes
+
+- 4dc3414: ProcrastiMate posts go to one place: `procrastimate: { project, section }` names the project and section every post goes to, and the `/feedback` popup shows them instead of a picker. `projects` is deprecated: an app that passes only it posts to its first name. A project shared with the poster to edit works as before.
+- 7c67b81: The editor can remove feedback items: an x in the feedback field removes the item being edited, or clears a new item's text, and each item in the list under the field has an x that removes it.
+
+### Patch Changes
+
+- cca1f2a: The image export now crops a wide screen at the sides to the flagged and referenced components, with some context beside them, cutting at component edges where it can, so a note on a sidebar no longer ships the whole desktop page. Screens up to 480 points wide are never cropped.
+
 ## 1.13.0
 
 ### Minor Changes
