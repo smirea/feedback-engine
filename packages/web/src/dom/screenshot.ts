@@ -186,16 +186,13 @@ function deletingInheritedOnly(styles: Map<string, unknown>) {
 
 /**
  * modern-screenshot keeps the browser's default style of each tag in this map, then deletes from the one it gets every
- * property the parent wrote, the one it caches included on the tag's first element. So the map keeps its own copy of
- * each, hands out copies, and those delete only what inherits.
+ * property the parent wrote, so this hands out copies, and those delete only what inherits.
+ *
+ * The tag's first element still deletes from the map it caches, which modern-screenshot hands it directly, and that is
+ * kept on purpose: the defaults come from a sandbox page, not the SVG image the copy is drawn in, and they differ. With
+ * an exact cache, the copy of a form's fields left out their `box-sizing: border-box` and drew them too large.
  */
 class DefaultStyles extends Map<string, Map<string, unknown>> {
-  override set(key: string, styles: Map<string, unknown>) {
-    super.set(key, new Map(styles));
-    deletingInheritedOnly(styles);
-    return this;
-  }
-
   override get(key: string) {
     const styles = super.get(key);
     return styles && deletingInheritedOnly(new Map(styles));
