@@ -139,9 +139,12 @@ export class Engine {
     this.capturing = { at };
     this.hidePill();
     try {
-      // The capture holds the main thread for a moment, so the indicator gets one frame to appear first.
-      if (document.visibilityState === "visible")
-        await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve)));
+      // The capture holds the main thread for a moment, so the indicator gets one frame to appear first. A hidden tab
+      // draws no frames, so the wait ends after 100 ms regardless.
+      await new Promise((resolve) => {
+        requestAnimationFrame(() => setTimeout(resolve));
+        setTimeout(resolve, 100);
+      });
       const screen = await captureScreen({ ...this.options, context: this.providers });
       const { visible } = screen.capture;
       this.pointed = at && { x: at.x + visible.x, y: at.y + visible.y };

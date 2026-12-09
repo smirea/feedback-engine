@@ -66,7 +66,7 @@
     border: 2px solid rgb(10 132 255);
     border-radius: 50%;
     background: rgb(10 132 255 / 0.15);
-    animation: ripple 1s ease-out infinite;
+    animation: ripple 1s ease-out infinite backwards;
   }
 
   .ripple span + span {
