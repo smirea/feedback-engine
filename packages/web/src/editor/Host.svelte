@@ -2,6 +2,7 @@
 
 <script lang="ts">
   import Button from "./Button.svelte";
+  import Capturing from "./Capturing.svelte";
   import Editor from "./Editor.svelte";
   import type { Engine } from "./engine.ts";
   import Hold from "./Hold.svelte";
@@ -19,6 +20,7 @@
       pill: engine.pill,
       holding: engine.holding,
       remaining: engine.remaining,
+      capturing: engine.capturing,
       screen: engine.screen,
     };
   });
@@ -30,7 +32,9 @@
 {#if shown.pill}
   <Pill remaining={shown.remaining} onpress={() => void engine.present()} />
 {/if}
-{#if shown.holding}
+{#if shown.capturing}
+  <Capturing point={shown.capturing.at} />
+{:else if shown.holding}
   <Hold />
 {/if}
 {#if shown.screen}

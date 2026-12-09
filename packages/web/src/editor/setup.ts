@@ -101,7 +101,10 @@ export function setupFeedbackEngine(options: FeedbackOptions = {}): FeedbackEngi
           onshow: () => engine.showHold(true),
           oncancel: () => engine.showHold(false),
           ondone: () => void engine.present(),
-          ignores: (event) => engine.screen !== undefined || event.composedPath().includes(host),
+          ignores: (event) =>
+            engine.screen !== undefined ||
+            engine.capturing !== undefined ||
+            event.composedPath().includes(host),
         });
 
   const api: FeedbackEngine = {
