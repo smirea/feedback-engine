@@ -397,7 +397,7 @@ async function loadedFontsOption(): Promise<Options["font"]> {
     } catch {
       continue;
     }
-    collect(rules, sheet.href || location.href);
+    collect(rules, sheet.href || document.baseURI);
   }
   if (hasOpaqueImport) return undefined;
 
@@ -419,24 +419,58 @@ async function loadedFontsOption(): Promise<Options["font"]> {
   return cssText ? { cssText } : false;
 }
 
-/** Skips `<head>`, modern-screenshot's own sandbox iframe, Feedback's host, unbuffered videos, and hidden HTML subtrees without SVGs. */
+/** Transparent 1×1 GIF so an unbuffered `<video>` without a poster keeps its box without fetching or hanging `cloneVideo`. */
+const blankVideoImage =
+  "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+
+function unbufferedVideos(root: Element | ShadowRoot, out: HTMLVideoElement[] = []) {
+  if (root instanceof HTMLVideoElement && root.readyState < 2) out.push(root);
+  if (root instanceof Element && root.shadowRoot) unbufferedVideos(root.shadowRoot, out);
+  for (const child of root.querySelectorAll("*")) {
+    if (child instanceof HTMLVideoElement && child.readyState < 2) out.push(child);
+    if (child.shadowRoot) unbufferedVideos(child.shadowRoot, out);
+  }
+  return out;
+}
+
+/**
+ * modern-screenshot's `cloneVideo` awaits `loadMedia` with no timeout when `currentSrc` is set, hanging forever on
+ * `preload="none"` or stalled videos. Shadowing `currentSrc` and `poster` on unbuffered videos lets `cloneVideo` take
+ * its immediate poster-image path, preserving the video's layout box and poster without mutating playback state.
+ */
+async function withUnbufferedVideos<T>(root: Element, work: () => Promise<T>) {
+  const restore: (() => void)[] = [];
+  for (const video of unbufferedVideos(root)) {
+    const poster = video.poster || blankVideoImage;
+    Object.defineProperty(video, "currentSrc", { configurable: true, value: "" });
+    Object.defineProperty(video, "poster", { configurable: true, value: poster });
+    restore.push(() => {
+      delete (video as { currentSrc?: string }).currentSrc;
+      delete (video as { poster?: string }).poster;
+    });
+  }
+  try {
+    return await work();
+  } finally {
+    for (const undo of restore) undo();
+  }
+}
+
+function hasSvg(root: Element | ShadowRoot): boolean {
+  if (root.querySelector("svg")) return true;
+  if (root instanceof Element && root.shadowRoot && hasSvg(root.shadowRoot)) return true;
+  for (const child of root.querySelectorAll("*")) {
+    if (child.shadowRoot && hasSvg(child.shadowRoot)) return true;
+  }
+  return false;
+}
+
+/** Skips `<head>`, modern-screenshot's own sandbox iframe, Feedback's host, and hidden HTML subtrees without SVGs. */
 function isCopied(node: Node) {
   if (!(node instanceof Element)) return true;
   if (node.tagName === "HEAD" || node.hasAttribute(hostAttribute)) return false;
   if (node.tagName === "IFRAME" && node.id.startsWith("__SANDBOX__")) return false;
-  // modern-screenshot's `cloneVideo` awaits `loadMedia` with no timeout, so a video that has not buffered hangs forever.
-  if (
-    node instanceof HTMLVideoElement &&
-    node.readyState < 2 &&
-    (!node.poster || Boolean(node.currentSrc))
-  ) {
-    return false;
-  }
-  if (
-    node instanceof HTMLElement &&
-    getComputedStyle(node).display === "none" &&
-    !node.querySelector("svg")
-  ) {
+  if (node instanceof HTMLElement && getComputedStyle(node).display === "none" && !hasSvg(node)) {
     return false;
   }
   return true;
@@ -485,7 +519,9 @@ async function svgImage(
   context.node = node;
   context.defaultComputedStyles = new DefaultStyles();
   try {
-    const svg = await withSvgVariables(node, () => domToForeignObjectSvg(context));
+    const svg = await withUnbufferedVideos(node, () =>
+      withSvgVariables(node, () => domToForeignObjectSvg(context)),
+    );
     const image = await loadMedia(svgImageURL(svg), { timeout: decodeTimeout });
     if (context.drawImageCount > 0) {
       document.createElement("canvas").getContext("2d")!.drawImage(image, 0, 0, 1, 1);
