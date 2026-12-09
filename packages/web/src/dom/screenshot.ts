@@ -12,6 +12,10 @@ import { hostAttribute } from "./tags.ts";
 /** iOS Safari refuses a larger canvas. */
 const pixelBudget = 16_000_000;
 const maxSide = 16_384;
+/** Caps network asset fetches during capture so a slow or hung URL never stalls opening the editor. */
+const fetchTimeout = 3_000;
+/** Large pages serialize into big SVG images that need more time to decode than a network fetch. */
+const decodeTimeout = 15_000;
 
 /** The largest scale up to `wanted` at which `size` fits one canvas. */
 export function canvasScale(size: Size, wanted: number) {
@@ -156,18 +160,21 @@ function svgImageURL(svg: SVGElement) {
 }
 
 /**
+ * Properties that never affect a static screenshot: custom properties (resolved into every other computed value, and
+ * restored on SVGs that still reference them by `withSvgVariables`), motion, and pointer/scroll/print interaction state.
+ */
+const skippedProperty =
+  /^(?:--|animation|transition|view-transition|view-timeline|scroll-timeline|timeline-scope|caret-|cursor$|pointer-events$|touch-action$|user-select$|scroll-margin|scroll-padding|scroll-snap|scroll-behavior$|overscroll-behavior|overflow-anchor$|print-color-adjust$|speak$|-webkit-tap-highlight-color$|-webkit-touch-callout$|-webkit-user-select$|-webkit-overflow-scrolling$|-moz-user-select$)/;
+
+/**
  * The properties an inline style may need to carry, or the copy repeats more than it has to: a property set on a parent
  * may differ from the browser's default on a child, so modern-screenshot writes every property its parent wrote again on
  * each child. With the page's custom properties, which every element inherits and computes, nearly every element of an
  * app carried about 340 properties, 7 kB apiece, and a page of 5,000 elements took 38 MB of SVG and 2.7 s to copy.
- *
- * Custom properties are left out, since every other property is copied as computed, with each `var()` resolved, and so
- * are animations and transitions, which the copy would start again from their first frame instead of where they were.
- * `withSvgVariables` puts back the custom properties the copy still resolves.
  */
 function copiedProperties() {
   return Array.from(getComputedStyle(document.documentElement)).filter(
-    (name) => !name.startsWith("--") && !/^(animation|transition)/.test(name),
+    (name) => !skippedProperty.test(name),
   );
 }
 
@@ -236,21 +243,264 @@ function applySvgVariables(clone: Node) {
     style.setProperty(name, value);
 }
 
+const fontDataCache = new Map<string, Promise<string>>();
+const cssUrlPattern = /url\(\s*(?:"([^"]+)"|'([^']+)'|([^)\s]+))\s*\)/g;
+const hasCssUrl = /url\(\s*(?:"[^"]+"|'[^']+'|[^)\s]+)\s*\)/;
+
+const normalizeFontFamily = (value: string) =>
+  value
+    .trim()
+    .replace(/^["']|["']$/g, "")
+    .toLowerCase();
+
+const normalizeFontWeight = (value: string) => {
+  const text = (value || "normal").trim().toLowerCase().replace(/\s+/g, " ");
+  if (text === "normal" || text === "400" || text === "400 400") return "400";
+  if (text === "bold" || text === "700" || text === "700 700") return "700";
+  return text;
+};
+
+const normalizeFontStyle = (value: string) =>
+  (value || "normal").trim().toLowerCase().replace(/\s+/g, " ");
+
+const normalizeUnicodeRange = (value: string) =>
+  (value || "u+0-10ffff")
+    .toLowerCase()
+    .replace(/\s+/g, "")
+    .replace(/u\+0+([0-9a-f?])/g, "u+$1")
+    .replace(/-0+([0-9a-f?])/g, "-$1");
+
+function fetchFontDataUrl(url: string): Promise<string> {
+  const cached = fontDataCache.get(url);
+  if (cached) return cached;
+  const pending = (async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), fetchTimeout);
+    try {
+      const response = await fetch(url, { cache: "force-cache", signal: controller.signal });
+      if (!response.ok) throw new Error(`Font fetch failed: ${response.status}`);
+      const blob = await response.blob();
+      return await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result as string);
+        reader.onerror = () => reject(reader.error ?? new Error("Failed to read font blob"));
+        reader.readAsDataURL(blob);
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  })().catch((error) => {
+    fontDataCache.delete(url);
+    throw error;
+  });
+  fontDataCache.set(url, pending);
+  return pending;
+}
+
+async function inlineFontRule(cssText: string, base: string) {
+  const resolved = new Map<string, string>();
+  const matches = [...cssText.matchAll(cssUrlPattern)];
+  await Promise.all(
+    matches.map(async ([, doubleQuoted, singleQuoted, bare]) => {
+      const raw = doubleQuoted ?? singleQuoted ?? bare;
+      if (!raw || raw.startsWith("data:") || resolved.has(raw)) return;
+      resolved.set(raw, raw);
+      try {
+        resolved.set(raw, await fetchFontDataUrl(new URL(raw, base).href));
+      } catch {
+        // Leave the original URL when offline or blocked by CORS, matching modern-screenshot.
+      }
+    }),
+  );
+  return cssText.replace(cssUrlPattern, (match, doubleQuoted, singleQuoted, bare) => {
+    const raw: string | undefined = doubleQuoted ?? singleQuoted ?? bare;
+    const data = raw ? resolved.get(raw) : undefined;
+    return data && data !== raw ? `url("${data}")` : match;
+  });
+}
+
+type FontRuleEntry = {
+  cssText: string;
+  base: string;
+  family: string;
+  weight: string;
+  style: string;
+  range: string;
+};
+
+/**
+ * Builds `@font-face` CSS for only the fonts the page actually loaded, cached across layers and captures.
+ * modern-screenshot embeds every `@font-face` sharing a family name, which fetches and inlines every unused
+ * unicode-range subset (e.g. Nushu, Syriac, Math) on every layer of a capture. Returns `undefined` when an unreadable
+ * `@import` requires falling back to modern-screenshot's own font loader.
+ */
+async function loadedFontsOption(): Promise<Options["font"]> {
+  if (!("fonts" in document)) return undefined;
+  const loaded: { family: string; weight: string; style: string; range: string }[] = [];
+  for (const face of document.fonts) {
+    if (face.status !== "loaded" && face.status !== "loading") continue;
+    loaded.push({
+      family: normalizeFontFamily(face.family),
+      weight: normalizeFontWeight(face.weight),
+      style: normalizeFontStyle(face.style),
+      range: normalizeUnicodeRange(face.unicodeRange),
+    });
+  }
+  if (!loaded.length) return false;
+
+  const entries: FontRuleEntry[] = [];
+  let hasOpaqueImport = false;
+  const collect = (rules: CSSRuleList, base: string) => {
+    for (const rule of Array.from(rules)) {
+      if (rule.constructor?.name === "CSSImportRule") {
+        const importRule = rule as CSSImportRule;
+        if (importRule.media.mediaText && !matchMedia(importRule.media.mediaText).matches) continue;
+        const imported = importRule.styleSheet;
+        try {
+          if (imported?.cssRules) collect(imported.cssRules, imported.href || base);
+          else hasOpaqueImport = true;
+        } catch {
+          hasOpaqueImport = true;
+        }
+      } else if (rule.constructor?.name === "CSSMediaRule") {
+        const media = rule as CSSMediaRule;
+        if (matchMedia(media.conditionText).matches) collect(media.cssRules, base);
+      } else if (rule.constructor?.name === "CSSSupportsRule") {
+        const supports = rule as CSSSupportsRule;
+        if (typeof CSS === "undefined" || CSS.supports(supports.conditionText)) {
+          collect(supports.cssRules, base);
+        }
+      } else if ("cssRules" in rule && (rule as CSSGroupingRule).cssRules) {
+        collect((rule as CSSGroupingRule).cssRules, base);
+      } else if (rule.constructor?.name === "CSSFontFaceRule") {
+        const faceRule = rule as CSSFontFaceRule;
+        const src = faceRule.style.getPropertyValue("src");
+        if (!src || !hasCssUrl.test(src)) continue;
+        entries.push({
+          cssText: faceRule.cssText,
+          base,
+          family: normalizeFontFamily(faceRule.style.getPropertyValue("font-family")),
+          weight: normalizeFontWeight(faceRule.style.getPropertyValue("font-weight")),
+          style: normalizeFontStyle(faceRule.style.getPropertyValue("font-style")),
+          range: normalizeUnicodeRange(faceRule.style.getPropertyValue("unicode-range")),
+        });
+      }
+    }
+  };
+
+  for (const sheet of Array.from(document.styleSheets)) {
+    if (sheet.disabled) continue;
+    if (sheet.media.mediaText && !matchMedia(sheet.media.mediaText).matches) continue;
+    let rules: CSSRuleList;
+    try {
+      rules = sheet.cssRules;
+    } catch {
+      continue;
+    }
+    collect(rules, sheet.href || document.baseURI);
+  }
+  if (hasOpaqueImport) return undefined;
+
+  const matched = new Set<FontRuleEntry>();
+  for (const face of loaded) {
+    const byFamily = entries.filter((entry) => entry.family === face.family);
+    const exact = byFamily.filter(
+      (entry) =>
+        entry.range === face.range && entry.weight === face.weight && entry.style === face.style,
+    );
+    // If a browser formats a descriptor unexpectedly, keep all rules for that loaded family rather than dropping it.
+    for (const entry of exact.length ? exact : byFamily) matched.add(entry);
+  }
+  if (!matched.size) return false;
+
+  const cssText = (
+    await Promise.all([...matched].map((entry) => inlineFontRule(entry.cssText, entry.base)))
+  ).join("\n");
+  return cssText ? { cssText } : false;
+}
+
+/** Transparent 1×1 GIF so an unbuffered `<video>` without a poster keeps its box without fetching or hanging `cloneVideo`. */
+const blankVideoImage =
+  "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+
+function unbufferedVideos(root: Element | ShadowRoot, out: HTMLVideoElement[] = []) {
+  if (root instanceof HTMLVideoElement && root.readyState < 2) out.push(root);
+  if (root instanceof Element && root.shadowRoot) unbufferedVideos(root.shadowRoot, out);
+  for (const child of root.querySelectorAll("*")) {
+    if (child instanceof HTMLVideoElement && child.readyState < 2) out.push(child);
+    if (child.shadowRoot) unbufferedVideos(child.shadowRoot, out);
+  }
+  return out;
+}
+
+/**
+ * modern-screenshot's `cloneVideo` awaits `loadMedia` with no timeout when `currentSrc` is set, hanging forever on
+ * `preload="none"` or stalled videos. Shadowing `currentSrc` and `poster` on unbuffered videos lets `cloneVideo` take
+ * its immediate poster-image path, preserving the video's layout box and poster without mutating playback state.
+ */
+async function withUnbufferedVideos<T>(root: Element, work: () => Promise<T>) {
+  const restore: (() => void)[] = [];
+  for (const video of unbufferedVideos(root)) {
+    const poster = video.poster || blankVideoImage;
+    Object.defineProperty(video, "currentSrc", { configurable: true, value: "" });
+    Object.defineProperty(video, "poster", { configurable: true, value: poster });
+    restore.push(() => {
+      delete (video as { currentSrc?: string }).currentSrc;
+      delete (video as { poster?: string }).poster;
+    });
+  }
+  try {
+    return await work();
+  } finally {
+    for (const undo of restore) undo();
+  }
+}
+
+function hasSvg(root: Element | ShadowRoot): boolean {
+  if (root.querySelector("svg")) return true;
+  if (root instanceof Element && root.shadowRoot && hasSvg(root.shadowRoot)) return true;
+  for (const child of root.querySelectorAll("*")) {
+    if (child.shadowRoot && hasSvg(child.shadowRoot)) return true;
+  }
+  return false;
+}
+
+/** Skips `<head>`, modern-screenshot's own sandbox iframe, Feedback's host, and hidden HTML subtrees without SVGs. */
+function isCopied(node: Node) {
+  if (!(node instanceof Element)) return true;
+  if (node.tagName === "HEAD" || node.hasAttribute(hostAttribute)) return false;
+  if (node.tagName === "IFRAME" && node.id.startsWith("__SANDBOX__")) return false;
+  if (node instanceof HTMLElement && getComputedStyle(node).display === "none" && !hasSvg(node)) {
+    return false;
+  }
+  return true;
+}
+
 /**
  * Copies `node` into a decoded SVG image. modern-screenshot draws a copy with images again after an interval, for
  * browsers that decode the images inside an SVG image only once it is first drawn. It waits once per image, which held
  * Safari 2.4 s on a page with 20 icons, so the copy is drawn once and waits one interval in all.
  */
-async function svgImage(node: Element, options: Options) {
+async function svgImage(
+  node: Element,
+  options: Options,
+  shared: { properties: string[]; font: Options["font"] },
+) {
   // modern-screenshot leaves a scrolled container's copy at its top unless `restoreScrollPosition` is on, which shifts
   // the children of a scrolled element by its scroll. The window's scroll is the root's, and the copy of the document
   // must start at its top, so the shift is taken back off the root's children.
   const transforms = new WeakMap<Node, string>();
   const scrolledRoot =
     node === document.scrollingElement && (node.scrollTop !== 0 || node.scrollLeft !== 0);
-  const context = await createContext(node, {
+  // `createContext` runs `waitUntilLoad` over every `<img>` and `<video>` in `node`, ignoring `filter`,
+  // `loading="lazy"`, and `preload="none"`. Any offscreen lazy image never starts loading and stalls for the full
+  // timeout (30 s by default). Initializing against an empty placeholder skips that wait; `embedImageElement` still
+  // fetches and inlines every image in the cloned tree, capped by `fetchTimeout`.
+  const context = await createContext<Element>(node.ownerDocument.createElement("div"), {
     ...options,
-    includeStyleProperties: copiedProperties(),
+    timeout: fetchTimeout,
+    font: shared.font,
+    includeStyleProperties: shared.properties,
     features: { restoreScrollPosition: true },
     onCloneEachNode: (clone) => {
       applySvgVariables(clone);
@@ -266,10 +516,13 @@ async function svgImage(node: Element, options: Options) {
         }
       : undefined,
   });
+  context.node = node;
   context.defaultComputedStyles = new DefaultStyles();
   try {
-    const svg = await withSvgVariables(node, () => domToForeignObjectSvg(context));
-    const image = await loadMedia(svgImageURL(svg), { timeout: context.timeout });
+    const svg = await withUnbufferedVideos(node, () =>
+      withSvgVariables(node, () => domToForeignObjectSvg(context)),
+    );
+    const image = await loadMedia(svgImageURL(svg), { timeout: decodeTimeout });
     if (context.drawImageCount > 0) {
       document.createElement("canvas").getContext("2d")!.drawImage(image, 0, 0, 1, 1);
       await new Promise((resolve) => setTimeout(resolve, context.drawImageInterval));
@@ -282,15 +535,22 @@ async function svgImage(node: Element, options: Options) {
 
 async function copy(size: Size, top: number, visible: Frame, fixed: FixedRoot[]) {
   const roots = new Set<Node>(fixed.map((root) => root.element));
+  const shared = {
+    properties: copiedProperties(),
+    font: await loadedFontsOption(),
+  };
   const parts: Part[] = [
     {
-      image: await svgImage(document.documentElement, {
-        width: size.width,
-        height: top + size.height,
-        backgroundColor: pageBackground(),
-        filter: (node) =>
-          !(roots.has(node) || (node instanceof Element && node.hasAttribute(hostAttribute))),
-      }),
+      image: await svgImage(
+        document.documentElement,
+        {
+          width: size.width,
+          height: top + size.height,
+          backgroundColor: pageBackground(),
+          filter: (node) => !roots.has(node) && isCopied(node),
+        },
+        shared,
+      ),
       frame: { x: 0, y: -top, width: size.width, height: top + size.height },
     },
   ];
@@ -304,25 +564,29 @@ async function copy(size: Size, top: number, visible: Frame, fixed: FixedRoot[])
     const backdrop = root.backdrop ? { color: root.backdrop, frame: visible } : undefined;
     const image =
       frame.width && frame.height
-        ? await svgImage(root.element, {
-            width: frame.width,
-            height: frame.height,
-            // A layer inside this root is drawn by its own turn.
-            filter: (node) => node === root.element || !roots.has(node),
-            style: {
-              // A copy of a popover is not open, and a closed popover is `display: none`.
-              display: getComputedStyle(root.element).display,
-              position: "static",
-              inset: "auto",
-              margin: "0",
-              transform: "none",
-              translate: "none",
-              width: `${frame.width}px`,
-              height: `${frame.height}px`,
-              maxWidth: "none",
-              maxHeight: "none",
+        ? await svgImage(
+            root.element,
+            {
+              width: frame.width,
+              height: frame.height,
+              // A layer inside this root is drawn by its own turn.
+              filter: (node) => node === root.element || (!roots.has(node) && isCopied(node)),
+              style: {
+                // A copy of a popover is not open, and a closed popover is `display: none`.
+                display: getComputedStyle(root.element).display,
+                position: "static",
+                inset: "auto",
+                margin: "0",
+                transform: "none",
+                translate: "none",
+                width: `${frame.width}px`,
+                height: `${frame.height}px`,
+                maxWidth: "none",
+                maxHeight: "none",
+              },
             },
-          })
+            shared,
+          )
         : undefined;
     parts.push({ image, frame, backdrop });
   }
