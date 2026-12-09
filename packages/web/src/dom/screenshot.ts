@@ -156,6 +156,43 @@ function svgImageURL(svg: SVGElement) {
 }
 
 /**
+ * The properties an inline style may need to carry, or the copy repeats more than it has to: a property set on a parent
+ * may differ from the browser's default on a child, so modern-screenshot writes every property its parent wrote again on
+ * each child. With the page's custom properties, which every element inherits and computes, nearly every element of an
+ * app carried about 340 properties, 7 kB apiece, and a page of 5,000 elements took 38 MB of SVG and 2.7 s to copy.
+ *
+ * Custom properties are left out, since every other property is copied as computed, with each `var()` resolved, and so
+ * are animations and transitions, which the copy would start again from their first frame instead of where they were.
+ */
+function copiedProperties() {
+  return Array.from(getComputedStyle(document.documentElement)).filter(
+    (name) => !name.startsWith("--") && !/^(animation|transition)/.test(name),
+  );
+}
+
+/**
+ * Only an inherited property reaches the child from its parent in the copy, so only those need writing again on the
+ * child. Anything left off this list is assumed not to inherit, and listing one that does not costs only some bytes.
+ */
+const inherited =
+  /^(-webkit-)?(color|font|text|letter-|word-|line-|white-space|tab-size|hyphen|direction|writing-mode|visibility|list-style|quotes|cursor|caret|accent-color|fill|stroke|paint-order|clip-rule|marker|shape-rendering|image-|dominant-baseline|glyph-|kerning|border-collapse|border-spacing|border-horizontal-spacing|border-vertical-spacing|empty-cells|caption-side|overflow-wrap|orphans|widows|pointer-events|user-select|user-modify|tap-highlight-color|font-smoothing|locale|rtl-ordering|print-color-adjust|forced-color-adjust|math-|ruby-|speak|interpolate-size|dynamic-range-limit|box-direction|zoom)/;
+
+/**
+ * modern-screenshot keeps the browser's default style of each tag in this map, then deletes from the one it gets every
+ * property the parent wrote. That edits the cached map for every later element of the tag, so it hands out a copy, and
+ * the copy deletes only what inherits.
+ */
+class DefaultStyles extends Map<string, Map<string, unknown>> {
+  override get(key: string) {
+    const styles = super.get(key);
+    if (!styles) return styles;
+    const copy = new Map(styles);
+    copy.delete = (name) => inherited.test(name) && Map.prototype.delete.call(copy, name);
+    return copy;
+  }
+}
+
+/**
  * Copies `node` into a decoded SVG image. modern-screenshot draws a copy with images again after an interval, for
  * browsers that decode the images inside an SVG image only once it is first drawn. It waits once per image, which held
  * Safari 2.4 s on a page with 20 icons, so the copy is drawn once and waits one interval in all.
@@ -169,6 +206,7 @@ async function svgImage(node: Element, options: Options) {
     node === document.scrollingElement && (node.scrollTop !== 0 || node.scrollLeft !== 0);
   const context = await createContext(node, {
     ...options,
+    includeStyleProperties: copiedProperties(),
     features: { restoreScrollPosition: true },
     onCloneEachNode: scrolledRoot
       ? (clone) =>
@@ -183,6 +221,7 @@ async function svgImage(node: Element, options: Options) {
         }
       : undefined,
   });
+  context.defaultComputedStyles = new DefaultStyles();
   try {
     const svg = await domToForeignObjectSvg(context);
     const image = await loadMedia(svgImageURL(svg), { timeout: context.timeout });
