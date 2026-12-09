@@ -74,11 +74,12 @@ export class Engine {
   screen: Screen | undefined;
   /** Where the user pointed to open the editor, in the capture's coordinates. The editor starts with that node selected. */
   pointed: Point | undefined;
-  /** Called after `pill`, `holding`, `remaining`, or `screen` changes, so the host draws again. */
+  /** Called after `pill`, `holding`, `remaining`, `capturing`, or `screen` changes, so the host draws again. */
   onchange = () => {};
   /** The files of the last export, for automation that cannot use the clipboard or a download. */
   lastExport: { name: string; blob: Blob }[] = [];
-  private capturing = false;
+  /** Whether a capture is running, and where in the window the user pointed to start it. */
+  capturing: { at: Point | undefined } | undefined;
   /** What had focus before the pill or the editor took it, to give it back on close. */
   private focused: Element | null = null;
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -135,15 +136,18 @@ export class Engine {
   async present(at?: Point) {
     if (this.screen || this.capturing) return;
     this.remember();
+    this.capturing = { at };
     this.hidePill();
-    this.capturing = true;
     try {
+      // The capture holds the main thread for a moment, so the indicator gets one frame to appear first.
+      if (document.visibilityState === "visible")
+        await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve)));
       const screen = await captureScreen({ ...this.options, context: this.providers });
       const { visible } = screen.capture;
       this.pointed = at && { x: at.x + visible.x, y: at.y + visible.y };
       this.screen = screen;
     } finally {
-      this.capturing = false;
+      this.capturing = undefined;
       this.holding = false;
       this.onchange();
     }

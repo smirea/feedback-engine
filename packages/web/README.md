@@ -46,6 +46,7 @@ Requires Svelte 5.29 or later.
 - On a phone, hold three fingers still on the screen. A capsule grows at the top center while you hold, and after 0.7 seconds the page is captured and the editor opens. Lifting or sliding a finger cancels it, so pans and pinches stay the app's. Pass `threeFingerHold: false` to turn it off.
 - `feedback.countdown()` is another trigger for a phone, where a shake does not work yet. Call it from an entry in one of your app's menus, such as Settings. The pill shows **Feedback in 5** and counts down, so you have 5 seconds to leave the menu and open the screen you mean. Then it captures. Tapping the pill captures at once, and `countdown(10)` gives more time.
 - `feedback.present()` captures at once, with no countdown. It suits a control that is on the screen you want to capture.
+- While any trigger's capture runs, a bar sweeps across the top with a **Capturing…** notice, and a ripple grows from where you clicked. A large page can take a second or two to copy.
 - To keep Feedback out of production, call it behind `import.meta.env.DEV` with a dynamic import. The production bundle then has the tags and none of the editor.
 
   ```ts
