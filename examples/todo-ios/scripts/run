@@ -16,6 +16,10 @@ const { values } = parseArgs({
         "no-watch": { type: "boolean" },
         headless: { type: "boolean" },
         "pair-watch": { type: "boolean" },
+        procrastimate: { type: "boolean" },
+        project: { type: "string" },
+        section: { type: "string" },
+        "build-only": { type: "boolean" },
         delete: { type: "boolean" },
         team: { type: "string", default: process.env.SWIFT_RUN_DEVELOPMENT_TEAM },
         help: { type: "boolean", short: "h" },
@@ -31,9 +35,10 @@ type Target = {
     runtime?: string;
 };
 
-async function command(args: string[], capture = false, log?: number) {
+async function command(args: string[], capture = false, log?: number, env?: Record<string, string>) {
     const child = Bun.spawn(args, {
         cwd: root,
+        env: env ? { ...process.env, ...env } : undefined,
         stdin: "ignore",
         stdout: log ?? (capture ? "pipe" : "inherit"),
         stderr: log ?? (capture ? "pipe" : "inherit"),
@@ -143,7 +148,15 @@ async function deploy(target: Target, project: string) {
             "xcodebuild", "-quiet", "-project", project, "-scheme", basename(project, ".xcodeproj"),
             "-configuration", "Debug", "-destination", target.destination, "-derivedDataPath", build,
             "-clonedSourcePackagesDirPath", join(root, "DerivedData", "SourcePackages"),
-            ...(target.kind === "device" ? ["-allowProvisioningUpdates", "-allowProvisioningDeviceRegistration"] : ["CODE_SIGNING_ALLOWED=NO"]),
+            ...(target.kind === "device"
+                ? ["-allowProvisioningUpdates", "-allowProvisioningDeviceRegistration"]
+                : values.procrastimate
+                    ? [
+                        "CODE_SIGN_IDENTITY=-",
+                        "CODE_SIGN_ENTITLEMENTS=Config/Procrastimate.entitlements",
+                        "SWIFT_ACTIVE_COMPILATION_CONDITIONS=DEBUG PROCRASTIMATE_INTEGRATION",
+                    ]
+                    : ["CODE_SIGNING_ALLOWED=NO"]),
             ...(values.team ? [`DEVELOPMENT_TEAM=${values.team}`] : []), "build",
         ], false, fd);
     } catch {
@@ -155,7 +168,17 @@ async function deploy(target: Target, project: string) {
     if (apps.length !== 1) throw new Error(`Expected one app in ${products}; found ${apps.length}.`);
     const app = join(products, apps[0]);
     const plist = join(app, target.kind === "mac" ? "Contents/Info.plist" : "Info.plist");
+    if (values["build-only"]) {
+        console.log(`Built ${app}.`);
+        return;
+    }
     const bundle = (await command(["plutil", "-extract", "CFBundleIdentifier", "raw", plist], true)).trim();
+    const launchEnv = values.procrastimate
+        ? {
+            SIMCTL_CHILD_FEEDBACK_PROCRASTIMATE_PROJECT: values.project ?? process.env.SIMCTL_CHILD_FEEDBACK_PROCRASTIMATE_PROJECT ?? "Feedback",
+            SIMCTL_CHILD_FEEDBACK_PROCRASTIMATE_SECTION: values.section ?? process.env.SIMCTL_CHILD_FEEDBACK_PROCRASTIMATE_SECTION ?? "Todo",
+        }
+        : undefined;
     if (target.kind === "simulator") {
         await thisBoot;
         target.state = "booted";
@@ -169,7 +192,7 @@ async function deploy(target: Target, project: string) {
         // grant also resets the app's Health access, which would bring Health's sheet back on every run.
         if (fresh) await command(["xcrun", "simctl", "privacy", target.id, "grant", "all", bundle], true);
         const watch = await installWatchApp(target, app);
-        await command(["xcrun", "simctl", "launch", "--terminate-running-process", target.id, bundle]);
+        await command(["xcrun", "simctl", "launch", "--terminate-running-process", target.id, bundle], false, undefined, launchEnv);
         if (watch) await launchWatchApp(watch);
     } else if (target.kind === "device") {
         await command(["xcrun", "devicectl", "device", "install", "app", "--device", target.id, app]);
@@ -282,14 +305,17 @@ async function launchWatchApp(watch: { udid: string; name: string; bundle: strin
 
 async function main() {
     if (values.help) {
-        console.log(`Usage: ${runCommand} [-t simulator|mac|<target-name-or-id>] [--targets] [--watch|-w] [--no-watch] [--headless] [--pair-watch] [--delete] [--team TEAM_ID]
+        console.log(`Usage: ${runCommand} [-t simulator|mac|<target-name-or-id>] [--targets] [--watch|-w] [--no-watch] [--headless] [--build-only] [--pair-watch] [--procrastimate [--project NAME] [--section NAME]] [--delete] [--team TEAM_ID]
 
 Defaults to a connected iOS device, then a booted simulator, then an available simulator, then My Mac.
 SWIFT_RUN_DEFAULT_TARGET overrides this choice when -t/--target is omitted. --targets marks the effective default with *.
 Watching is enabled by default. Saves rebuild and restart the app. Ctrl-C stops watching.
 --headless skips opening Simulator.app or Device Hub; the simulator still boots and runs the app. A headless boot
 first waits on agent-simulator wait for room on the Mac, exiting 3 (rerun) after 3 minutes.
+--build-only compiles for the target without booting, installing, or launching.
 --pair-watch pairs a watch with the simulator first, reusing its pair if it has one, and runs the watch app on it.
+--procrastimate signs the simulator build ad hoc with Config/Procrastimate.entitlements (group.com.stefan.shared)
+and sets Feedback.procrastimateProject/Section for manual local ProcrastiMate integration testing.
 --delete shuts down and deletes the simulator and its paired watches instead of running.`);
         return;
     }
@@ -311,7 +337,7 @@ first waits on agent-simulator wait for room on the Mac, exiting 3 (rerun) after
     if (projects.length !== 1) throw new Error("Expected one Xcode project in the repository root.");
     const project = projects[0];
     mkdirSync(join(root, "DerivedData"), { recursive: true });
-    const watch = values.watch && !values["no-watch"];
+    const watch = values.watch && !values["no-watch"] && !values["build-only"];
     let previous = snapshot(project);
     const launch = async () => {
         try { await deploy(target, project); }

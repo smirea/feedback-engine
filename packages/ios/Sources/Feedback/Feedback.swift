@@ -62,14 +62,16 @@ public enum Feedback {
     /// the first two of ProcrastiMate and the webhooks get one. `[]` gives none.
     public static var pinned: [String]?
 
+    /// Posted in-process when Feedback writes a post into ProcrastiMate's shared App Group inbox,
+    /// so ProcrastiMate ingests self-feedback immediately without waiting for a scene transition.
+    public static let procrastimateInboxDidChangeNotification = ProcrastimateBridge.inboxChangedNotification
+
     /// Turns on shake-to-feedback: shaking shows a button that captures the screen and opens
     /// the editor.
-    /// Call it once at launch, for example in `App.init`. It also sends ProcrastiMate posts an
-    /// earlier run left in the outbox.
+    /// Call it once at launch, for example in `App.init`.
     public static func enable() {
         isShakeEnabled = true
-        // On the next turn: `App.init` can run before the app can start background work.
-        Task { @MainActor in Outbox.shared.start() }
+        Task.detached(priority: .utility) { ProcrastimateBridge.Store.shared()?.reapStaging() }
     }
 
     /// Registers app state to attach to every capture, read when the capture is taken.
@@ -81,7 +83,6 @@ public enum Feedback {
 
     /// Captures the active screen and opens the editor. Does nothing while the editor is open.
     public static func present() {
-        Outbox.shared.start()
         guard case .idle = state, let scene = activeScene else { return }
         ShakeButton.hide()
         state = .capturing
@@ -117,20 +118,6 @@ public enum Feedback {
         // visible for the editor's own text field.
         let hidden = scene.windows.filter { $0 !== window && !Capturer.isSystemWindow($0) }.map { ($0, $0.accessibilityElementsHidden) }
         hidden.forEach { $0.0.accessibilityElementsHidden = true }
-        Outbox.shared.onEvent = { [weak session] event in
-            switch event {
-            case .sent(let post):
-                // ProcrastiMate opens `procrastimate://task/<id>` on the task, as it does Notouroboros's links.
-                session?.toast = Toast(text: "Added to \(post.destination) in ProcrastiMate", link: URL(string: "procrastimate://task/\(post.id)"))
-            case .waiting(let post) where post.attempts == 1:
-                session?.toast = Toast(text: "Saved. It goes to ProcrastiMate once the connection is back.")
-            case .waiting:
-                break
-            case .failed(let post):
-                guard let problem = post.problem else { break }
-                session?.toast = Toast(text: "Couldn't add to ProcrastiMate", failure: .init(problem: problem, post: post.id))
-            }
-        }
         window.makeKeyAndVisible()
         state = .editing(Editing(overlay: window, previousKey: previousKey, responder: responder, accessibilityHidden: hidden))
         UIAccessibility.post(notification: .screenChanged, argument: window)
@@ -204,18 +191,11 @@ public enum Feedback {
         }, animated: true)
     }
 
-    /// A failed ProcrastiMate post in full, from its toast. **Retry** sends the outbox's post again.
+    /// A failed capture-time file error in full, from its toast.
     private static func show(_ failure: Toast.Failure, session: Session) {
         guard case .editing(let editing) = state, var presenter = editing.overlay.rootViewController else { return }
         while let presented = presenter.presentedViewController { presenter = presented }
-        guard let post = failure.post else {
-            presenter.present(FailureSheet.controller(name: "App Files", problem: failure.problem, retry: nil), animated: true)
-            return
-        }
-        presenter.present(FailureSheet.controller(name: "ProcrastiMate", problem: failure.problem) { [weak session] in
-            session?.toast = Toast(text: "Sending to ProcrastiMate…")
-            Outbox.shared.retryNow(post)
-        }, animated: true)
+        presenter.present(FailureSheet.controller(name: "App Files", problem: failure.problem, retry: nil), animated: true)
     }
 
     /// Sends the feedback to a webhook. A failure opens a sheet with the reason and **Retry**, which
@@ -298,7 +278,6 @@ public enum Feedback {
     }
 
     static func dismiss() {
-        Outbox.shared.onEvent = nil
         if case .editing(let editing) = state {
             editing.overlay.isHidden = true
             for (window, wasHidden) in editing.accessibilityHidden { window.accessibilityElementsHidden = wasHidden }

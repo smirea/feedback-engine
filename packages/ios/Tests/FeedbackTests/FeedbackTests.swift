@@ -1160,3 +1160,105 @@ private struct Fixture: Decodable {
 @Test func aFileNameInAWebhookPostIsEscapedAsABrowsersFormDataEscapesIt() {
     #expect(FeedbackWebhook.escaped("say \"hi\"\r\n.txt") == "say %22hi%22%0D%0A.txt")
 }
+
+@Test func procrastimateDestinationMatchesOwnBeforeSharedAndRespectsSectionShareLimits() throws {
+    let own = ProcrastimateBridge.Project(
+        id: "p-own", name: "Feedback", icon: "code", owner: nil, top: true,
+        sections: [.init(id: "s-vp", name: "VelociPod")]
+    )
+    let sharedFull = ProcrastimateBridge.Project(
+        id: "p-shared", name: "Feedback", icon: nil, owner: .init(id: "u-owner", name: "Alex"), top: true,
+        sections: [.init(id: "s-other", name: "Other")]
+    )
+    let sharedOneSection = ProcrastimateBridge.Project(
+        id: "p-one", name: "Shared One", icon: nil, owner: .init(id: "u-owner", name: "Alex"), top: false,
+        sections: [.init(id: "s-only", name: "Bugs")]
+    )
+    let sharedTwoSections = ProcrastimateBridge.Project(
+        id: "p-two", name: "Shared Two", icon: nil, owner: .init(id: "u-owner", name: "Alex"), top: false,
+        sections: [.init(id: "s-a", name: "A"), .init(id: "s-b", name: "B")]
+    )
+
+    let ownMatch = try ProcrastimateBridge.Destination.find(project: "feedback", section: "velocipod", in: [sharedFull, own]).get()
+    #expect(ownMatch.place == .init(projectId: "p-own", sectionId: "s-vp", sectionName: nil, space: nil))
+
+    let ownNewSection = try ProcrastimateBridge.Destination.find(project: "Feedback", section: "NewApp", in: [own]).get()
+    #expect(ownNewSection.place == .init(projectId: "p-own", sectionId: nil, sectionName: "NewApp", space: nil))
+
+    let sharedTop = try ProcrastimateBridge.Destination.find(project: "Feedback", section: "Missing", in: [sharedFull]).get()
+    #expect(sharedTop.place == .init(projectId: "p-shared", sectionId: nil, sectionName: nil, space: "u-owner"))
+
+    let sharedOnly = try ProcrastimateBridge.Destination.find(project: "Shared One", section: "Missing", in: [sharedOneSection]).get()
+    #expect(sharedOnly.place == .init(projectId: "p-one", sectionId: "s-only", sectionName: nil, space: "u-owner"))
+
+    #expect(ProcrastimateBridge.Destination.find(project: "Shared Two", section: "Missing", in: [sharedTwoSections]) == .failure(
+        .onlySections(project: "Shared Two", sections: ["A", "B"], section: "Missing")
+    ))
+}
+
+@Test func procrastimateBridgeEnqueuesAtomicallyValidatesUUIDsAndReapsStaleStaging() throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: "feedback-bridge-\(UUID().uuidString)", directoryHint: .isDirectory)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = ProcrastimateBridge.Store(root: root)
+
+    #expect(throws: ProcrastimateBridge.Failure.signedOut) { try store.readCatalog() }
+
+    let catalog = ProcrastimateBridge.Catalog(
+        version: 1,
+        accountId: "user-1",
+        projects: [.init(id: "p1", name: "Feedback", icon: nil, owner: nil, top: true, sections: [])]
+    )
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    try JSONEncoder().encode(catalog).write(to: store.catalogURL, options: .atomic)
+    #expect(try store.readCatalog() == catalog)
+
+    let postID = UUID().uuidString.lowercased()
+    let imgID = UUID().uuidString.lowercased()
+    let repID = UUID().uuidString.lowercased()
+    let fileID = UUID().uuidString.lowercased()
+    let post = ProcrastimateBridge.InboxPost(
+        version: 1,
+        id: postID,
+        accountId: "user-1",
+        title: "Lists Feedback: 1 change",
+        naming: nil,
+        place: .init(projectId: "p1", sectionId: nil, sectionName: "Todo", space: nil),
+        image: .init(id: imgID, width: 100, height: 200),
+        report: .init(id: repID, name: "feedback.json", type: "application/json", bytes: 2),
+        files: [.init(id: fileID, name: "store.json", type: "application/json", bytes: 4)],
+        createdAt: 1_700_000_000_000
+    )
+
+    let badPost = ProcrastimateBridge.InboxPost(
+        version: 1, id: postID.uppercased(), accountId: "user-1", title: "Bad", naming: nil,
+        place: post.place, image: post.image, report: post.report, files: [], createdAt: 1
+    )
+    #expect(throws: ProcrastimateBridge.Failure.invalidID(postID.uppercased())) {
+        try store.enqueue(badPost, full: Data("F".utf8), thumb: Data("T".utf8), report: Data("{}".utf8), files: [])
+    }
+
+    try store.enqueue(
+        post,
+        full: Data("FULL".utf8),
+        thumb: Data("THUMB".utf8),
+        report: Data("{}".utf8),
+        files: [(.init(id: fileID, name: "store.json", type: "application/json", bytes: 4), Data("DATA".utf8))]
+    )
+
+    let inboxFolder = store.inboxURL.appending(path: postID, directoryHint: .isDirectory)
+    #expect(try JSONDecoder().decode(ProcrastimateBridge.InboxPost.self, from: Data(contentsOf: inboxFolder.appending(path: "post.json"))) == post)
+    #expect(try Data(contentsOf: inboxFolder.appending(path: "full.jpg")) == Data("FULL".utf8))
+    #expect(try Data(contentsOf: inboxFolder.appending(path: "thumb.jpg")) == Data("THUMB".utf8))
+    #expect(try Data(contentsOf: inboxFolder.appending(path: "feedback.json")) == Data("{}".utf8))
+    #expect(try Data(contentsOf: inboxFolder.appending(path: "files/\(fileID)")) == Data("DATA".utf8))
+    #expect(((try? FileManager.default.contentsOfDirectory(atPath: store.stagingURL.path)) ?? []).isEmpty)
+
+    let now = Date(timeIntervalSince1970: 2_000_000)
+    let stale = store.stagingURL.appending(path: "\(Int(now.timeIntervalSince1970) - 700)-stale", directoryHint: .isDirectory)
+    let fresh = store.stagingURL.appending(path: "\(Int(now.timeIntervalSince1970) - 60)-fresh", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: stale, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: fresh, withIntermediateDirectories: true)
+    store.reapStaging(olderThan: 600, now: now)
+    #expect(!FileManager.default.fileExists(atPath: stale.path))
+    #expect(FileManager.default.fileExists(atPath: fresh.path))
+}

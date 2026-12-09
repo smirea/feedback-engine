@@ -166,8 +166,5 @@ struct Toast: Equatable {
 
     struct Failure: Equatable {
         let problem: Problem
-        /// The outbox post **Retry** sends again, or `nil` for a failure a retry cannot fix, such
-        /// as an app file that could not be made.
-        var post: String?
     }
 }
