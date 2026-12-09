@@ -163,6 +163,7 @@ function svgImageURL(svg: SVGElement) {
  *
  * Custom properties are left out, since every other property is copied as computed, with each `var()` resolved, and so
  * are animations and transitions, which the copy would start again from their first frame instead of where they were.
+ * `withSvgVariables` puts back the custom properties the copy still resolves.
  */
 function copiedProperties() {
   return Array.from(getComputedStyle(document.documentElement)).filter(
@@ -175,21 +176,67 @@ function copiedProperties() {
  * child. Anything left off this list is assumed not to inherit, and listing one that does not costs only some bytes.
  */
 const inherited =
-  /^(-webkit-)?(color|font|text|letter-|word-|line-|white-space|tab-size|hyphen|direction|writing-mode|visibility|list-style|quotes|cursor|caret|accent-color|fill|stroke|paint-order|clip-rule|marker|shape-rendering|image-|dominant-baseline|glyph-|kerning|border-collapse|border-spacing|border-horizontal-spacing|border-vertical-spacing|empty-cells|caption-side|overflow-wrap|orphans|widows|pointer-events|user-select|user-modify|tap-highlight-color|font-smoothing|locale|rtl-ordering|print-color-adjust|forced-color-adjust|math-|ruby-|speak|interpolate-size|dynamic-range-limit|box-direction|zoom)/;
+  /^(-webkit-|-moz-|-apple-)?(color|font|text|letter-|word-|line-|white-space|tab-size|hyphen|hanging-punctuation|direction|writing-mode|visibility|list-style|quotes|cursor|caret|accent-color|fill|stroke|paint-order|clip-rule|marker|shape-rendering|image-|dominant-baseline|glyph-|kerning|border-collapse|border-spacing|border-horizontal-spacing|border-vertical-spacing|empty-cells|caption-side|overflow-wrap|overflow-scrolling|orphans|widows|pointer-events|user-select|user-modify|tap-highlight-color|touch-callout|font-smoothing|osx-font-smoothing|nbsp-mode|control-character-visibility|context-properties|scrollbar-color|locale|rtl-ordering|print-color-adjust|forced-color-adjust|math-|ruby-|speak|interpolate-size|dynamic-range-limit|box-direction|zoom)/;
+
+/** Deletes only what inherits, so `styles` keeps the defaults a child does not get from its parent. */
+function deletingInheritedOnly(styles: Map<string, unknown>) {
+  styles.delete = (name) => inherited.test(name) && Map.prototype.delete.call(styles, name);
+  return styles;
+}
 
 /**
  * modern-screenshot keeps the browser's default style of each tag in this map, then deletes from the one it gets every
- * property the parent wrote. That edits the cached map for every later element of the tag, so it hands out a copy, and
- * the copy deletes only what inherits.
+ * property the parent wrote, the one it caches included on the tag's first element. So the map keeps its own copy of
+ * each, hands out copies, and those delete only what inherits.
  */
 class DefaultStyles extends Map<string, Map<string, unknown>> {
+  override set(key: string, styles: Map<string, unknown>) {
+    super.set(key, new Map(styles));
+    deletingInheritedOnly(styles);
+    return this;
+  }
+
   override get(key: string) {
     const styles = super.get(key);
-    if (!styles) return styles;
-    const copy = new Map(styles);
-    copy.delete = (name) => inherited.test(name) && Map.prototype.delete.call(copy, name);
-    return copy;
+    return styles && deletingInheritedOnly(new Map(styles));
   }
+}
+
+const variablesAttribute = "data-feedback-variables";
+
+/**
+ * Inside an SVG, the copy still resolves `var()` itself: modern-screenshot copies the definition a `<use>` draws as it
+ * is, and keeps the SVG's own `<style>`. While `work` runs, each such SVG carries its custom properties in an attribute,
+ * which the copy takes along and `applySvgVariables` turns back into properties. Only these SVGs carry them, since
+ * on every element they made the copy three times as large.
+ */
+async function withSvgVariables<T>(node: Element, work: () => Promise<T>) {
+  const marked: Element[] = [];
+  for (const svg of node.querySelectorAll("svg")) {
+    if (!svg.querySelector("use, style")) continue;
+    const style = getComputedStyle(svg);
+    const variables = Array.from(style)
+      .filter((name) => name.startsWith("--"))
+      .map((name) => [name, style.getPropertyValue(name)]);
+    if (!variables.length) continue;
+    svg.setAttribute(variablesAttribute, JSON.stringify(variables));
+    marked.push(svg);
+  }
+  try {
+    return await work();
+  } finally {
+    for (const svg of marked) svg.removeAttribute(variablesAttribute);
+  }
+}
+
+function applySvgVariables(clone: Node) {
+  if (!(clone instanceof Element)) return;
+  const variables = clone.getAttribute(variablesAttribute);
+  if (variables === null) return;
+  clone.removeAttribute(variablesAttribute);
+  const style = (clone as SVGElement).style;
+  for (const [name, value] of JSON.parse(variables) as [string, string][])
+    style.setProperty(name, value);
 }
 
 /**
@@ -208,10 +255,11 @@ async function svgImage(node: Element, options: Options) {
     ...options,
     includeStyleProperties: copiedProperties(),
     features: { restoreScrollPosition: true },
-    onCloneEachNode: scrolledRoot
-      ? (clone) =>
-          void (clone instanceof HTMLElement && transforms.set(clone, clone.style.transform))
-      : undefined,
+    onCloneEachNode: (clone) => {
+      applySvgVariables(clone);
+      if (scrolledRoot && clone instanceof HTMLElement)
+        transforms.set(clone, clone.style.transform);
+    },
     onCloneNode: scrolledRoot
       ? (clone) => {
           for (const child of (clone as HTMLElement).children as HTMLCollectionOf<HTMLElement>) {
@@ -223,7 +271,7 @@ async function svgImage(node: Element, options: Options) {
   });
   context.defaultComputedStyles = new DefaultStyles();
   try {
-    const svg = await domToForeignObjectSvg(context);
+    const svg = await withSvgVariables(node, () => domToForeignObjectSvg(context));
     const image = await loadMedia(svgImageURL(svg), { timeout: context.timeout });
     if (context.drawImageCount > 0) {
       document.createElement("canvas").getContext("2d")!.drawImage(image, 0, 0, 1, 1);
