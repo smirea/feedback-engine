@@ -137,13 +137,17 @@ struct Capture: @unchecked Sendable {
 
 struct FeedbackItem: Identifiable, Hashable, Sendable {
     let id: UUID
+    let number: Int
     let target: Node.ID
     var text: String
+    var strokes: [Stroke]
 
-    init(id: UUID = UUID(), target: Node.ID, text: String) {
+    init(id: UUID = UUID(), number: Int, target: Node.ID, text: String, strokes: [Stroke] = []) {
         self.id = id
+        self.number = number
         self.target = target
         self.text = text
+        self.strokes = strokes
     }
 }
 
@@ -158,38 +162,87 @@ struct Reference: Hashable, Sendable {
 
 /// Everything a share exports besides the capture. Items and references share one count: a node
 /// takes the next number and color the first time it is flagged or referenced, and keeps them for
-/// the capture, so no two boxes show the same number. A new item that references other nodes holds
-/// its number before theirs. Removing an item leaves its number unused, since tokens in other texts
-/// may still name it.
+/// the capture, so no two boxes show the same number. Each Screen-level item (including pure
+/// drawings) takes its own slot so multiple drawings can coexist on the same screen. A new item
+/// that references other nodes or has draft strokes holds its number before theirs. Removing an
+/// item leaves its number unused, since tokens in other texts may still name it.
 struct Annotations: Sendable {
+    private enum Slot: Equatable, Sendable {
+        case node(Node.ID)
+        case item(FeedbackItem.ID)
+        case reserved
+    }
+
     private(set) var items: [FeedbackItem] = []
     private(set) var references: [Reference] = []
-    /// Nodes in the order they took their numbers. `nil` is the number held for the next new item.
-    private var marked: [Node.ID?] = []
+    /// Occupied number slots in order.
+    private var marked: [Slot] = []
 
-    func colorIndex(of node: Node.ID) -> Int { marked.firstIndex(of: node) ?? marked.count }
+    func colorIndex(of node: Node.ID) -> Int { marked.firstIndex(of: .node(node)) ?? marked.count }
+
+    /// The color index a new draft on `target` would take, honoring any reserved slot.
+    func draftColorIndex(for target: Node.ID) -> Int {
+        if target > 0, let existing = marked.firstIndex(of: .node(target)) { return existing }
+        return marked.firstIndex(of: .reserved) ?? marked.count
+    }
 
     /// The node's number, or the one it would take next.
     func number(of node: Node.ID) -> Int { colorIndex(of: node) + 1 }
 
-    /// Updates the target's item, or adds one.
-    mutating func submit(_ text: String, on target: Node.ID) {
-        if let index = items.firstIndex(where: { $0.target == target }) {
-            items[index].text = text
-        } else {
-            items.append(FeedbackItem(target: target, text: text))
-            if let held = marked.firstIndex(of: nil), !marked.contains(target) {
-                marked[held] = target
-            } else {
-                mark(target)
+    /// Updates the target's item (for non-Screen nodes), or adds a new one.
+    @discardableResult
+    mutating func submit(_ text: String, on target: Node.ID, strokes: [Stroke] = []) -> FeedbackItem {
+        if target > 0 {
+            if let index = items.firstIndex(where: { $0.target == target }) {
+                items[index].text = text
+                items[index].strokes = strokes
+                return items[index]
             }
+            let slot: Int
+            if let existing = marked.firstIndex(of: .node(target)) {
+                releaseTrailingReservation()
+                slot = existing
+            } else if let held = marked.firstIndex(of: .reserved) {
+                marked[held] = .node(target)
+                slot = held
+            } else {
+                slot = marked.count
+                marked.append(.node(target))
+            }
+            let item = FeedbackItem(number: slot + 1, target: target, text: text, strokes: strokes)
+            items.append(item)
+            return item
         }
+        let id = UUID()
+        let slot: Int
+        if let held = marked.firstIndex(of: .reserved) {
+            marked[held] = .item(id)
+            slot = held
+        } else {
+            slot = marked.count
+            marked.append(.item(id))
+        }
+        let item = FeedbackItem(id: id, number: slot + 1, target: 0, text: text, strokes: strokes)
+        items.append(item)
+        return item
+    }
+
+    /// Updates an existing item in place by id, preserving its number and target.
+    mutating func update(_ id: FeedbackItem.ID, text: String, strokes: [Stroke]) {
+        guard let index = items.firstIndex(where: { $0.id == id }) else { return }
+        items[index].text = text
+        items[index].strokes = strokes
     }
 
     /// Holds the next number for the new item being written, so the nodes it references number
     /// after it.
     mutating func reserve() {
-        if !marked.contains(nil) { marked.append(nil) }
+        if !marked.contains(.reserved) { marked.append(.reserved) }
+    }
+
+    /// Drops an unused reservation at the end of the sequence so abandoning a fresh draft leaves no gap.
+    mutating func releaseTrailingReservation() {
+        while marked.last == .reserved { marked.removeLast() }
     }
 
     mutating func remove(_ id: FeedbackItem.ID) {
@@ -208,7 +261,7 @@ struct Annotations: Sendable {
     }
 
     private mutating func mark(_ node: Node.ID) {
-        if !marked.contains(node) { marked.append(node) }
+        if !marked.contains(.node(node)) { marked.append(.node(node)) }
     }
 
     /// The references some item's text names, by number.

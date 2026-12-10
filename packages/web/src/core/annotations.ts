@@ -1,6 +1,13 @@
 import type { Node } from "./model.ts";
+import { cloneStrokes, type Stroke } from "./strokes.ts";
 
-export type FeedbackItem = { id: string; target: number; text: string };
+export type FeedbackItem = {
+  id: string;
+  number: number;
+  target: number;
+  text: string;
+  strokes: Stroke[];
+};
 
 /** A node that feedback text points at with a token such as `@1_Dialog`. */
 export type Reference = { number: number; target: number; token: string };
@@ -12,18 +19,32 @@ export const tag = (reference: Reference) => `@${reference.number}`;
 /**
  * Everything a share exports besides the capture. Items and references share one count: a node takes the next number
  * and color the first time it is flagged or referenced, and keeps them for the capture, so no two boxes show the same
- * number. A new item that references other nodes holds its number before theirs. Removing an item leaves its number
- * unused, since tokens in other texts may still name it.
+ * number. Each Screen-level item (including pure drawings) takes its own slot so multiple drawings can coexist on the
+ * same screen. A new item that references other nodes or has draft strokes holds its number before theirs. Removing an
+ * item leaves its number unused, since tokens in other texts may still name it.
  */
 export class Annotations {
   items: FeedbackItem[] = [];
   references: Reference[] = [];
-  /** Nodes in the order they took their numbers. `undefined` is the number held for the next new item. */
-  private marked: (number | undefined)[] = [];
+  /**
+   * Occupied number slots in order: a node id (`number`) for component/element targets and references, an item id
+   * (`string`) for Screen-level items, or `undefined` for the slot held by a draft in progress.
+   */
+  private marked: (number | string | undefined)[] = [];
 
   colorIndex(node: number) {
     const index = this.marked.indexOf(node);
     return index === -1 ? this.marked.length : index;
+  }
+
+  /** The color index a new draft on `target` would take, honoring any reserved slot. */
+  draftColorIndex(target: number) {
+    if (target > 0) {
+      const existing = this.marked.indexOf(target);
+      if (existing !== -1) return existing;
+    }
+    const held = this.marked.indexOf(undefined);
+    return held !== -1 ? held : this.marked.length;
   }
 
   /** The node's number, or the one it would take next. */
@@ -31,22 +52,75 @@ export class Annotations {
     return this.colorIndex(node) + 1;
   }
 
-  /** Updates the target's item, or adds one. */
-  submit(text: string, target: number) {
-    const item = this.items.find((existing) => existing.target === target);
-    if (item) {
-      item.text = text;
-    } else {
-      this.items.push({ id: crypto.randomUUID(), target, text });
-      const held = this.marked.indexOf(undefined);
-      if (held !== -1 && !this.marked.includes(target)) this.marked[held] = target;
-      else this.mark(target);
+  /** Updates the target's item (for non-Screen nodes), or adds a new one. */
+  submit(text: string, target: number, strokes: Stroke[] = []): FeedbackItem {
+    if (target > 0) {
+      const existing = this.items.find((item) => item.target === target);
+      if (existing) {
+        existing.text = text;
+        existing.strokes = cloneStrokes(strokes);
+        return existing;
+      }
+      let slot = this.marked.indexOf(target);
+      if (slot === -1) {
+        const held = this.marked.indexOf(undefined);
+        if (held !== -1) {
+          this.marked[held] = target;
+          slot = held;
+        } else {
+          slot = this.marked.length;
+          this.marked.push(target);
+        }
+      } else {
+        this.releaseTrailingReservation();
+      }
+      const item: FeedbackItem = {
+        id: crypto.randomUUID(),
+        number: slot + 1,
+        target,
+        text,
+        strokes: cloneStrokes(strokes),
+      };
+      this.items.push(item);
+      return item;
     }
+    const id = crypto.randomUUID();
+    const held = this.marked.indexOf(undefined);
+    let slot: number;
+    if (held !== -1) {
+      this.marked[held] = id;
+      slot = held;
+    } else {
+      slot = this.marked.length;
+      this.marked.push(id);
+    }
+    const item: FeedbackItem = {
+      id,
+      number: slot + 1,
+      target: 0,
+      text,
+      strokes: cloneStrokes(strokes),
+    };
+    this.items.push(item);
+    return item;
+  }
+
+  /** Updates an existing item in place by id, preserving its number and target. */
+  update(id: string, text: string, strokes: Stroke[]) {
+    const item = this.items.find((existing) => existing.id === id);
+    if (!item) return;
+    item.text = text;
+    item.strokes = cloneStrokes(strokes);
   }
 
   /** Holds the next number for the new item being written, so the nodes it references number after it. */
   reserve() {
     if (!this.marked.includes(undefined)) this.marked.push(undefined);
+  }
+
+  /** Drops an unused reservation at the end of the sequence so abandoning a fresh draft leaves no gap. */
+  releaseTrailingReservation() {
+    while (this.marked.length > 0 && this.marked.at(-1) === undefined) this.marked.pop();
   }
 
   remove(id: string) {

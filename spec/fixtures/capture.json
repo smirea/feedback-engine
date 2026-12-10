@@ -315,6 +315,17 @@
     {
       "submit": "Match @8_Button",
       "on": 2
+    },
+    {
+      "submit": "Move @8_Button here",
+      "on": 0,
+      "strokes": [
+        [
+          [320, 420],
+          [100, 420],
+          [100, 520]
+        ]
+      ]
     }
   ],
   "hitTests": [
@@ -448,6 +459,65 @@
           "height": 80
         }
       ]
+    },
+    {
+      "name": "drawing extents lengthen the bottom cut without blocking curves",
+      "screen": {
+        "width": 400,
+        "height": 800
+      },
+      "targets": [
+        {
+          "x": 30,
+          "y": 50,
+          "width": 20,
+          "height": 20
+        },
+        {
+          "x": 330,
+          "y": 280,
+          "width": 40,
+          "height": 40
+        }
+      ],
+      "heights": [60, 60],
+      "environmentHeight": 150,
+      "viewport": 100,
+      "references": [],
+      "extents": [
+        {
+          "x": 20,
+          "y": 50,
+          "width": 350,
+          "height": 550
+        }
+      ]
+    }
+  ],
+  "strokes": [
+    {
+      "name": "too short drag is dropped",
+      "points": [
+        [10, 10],
+        [11.5, 11]
+      ]
+    },
+    {
+      "name": "collinear noise simplifies out and long sides keep crisp 8pt corners",
+      "points": [
+        [0, 0],
+        [50, 0.3],
+        [100, 0],
+        [100, 50]
+      ]
+    },
+    {
+      "name": "short segments under 2R get full midpoint smoothing",
+      "points": [
+        [0, 0],
+        [10, 0],
+        [10, 12]
+      ]
     }
   ],
   "crops": [
@@ -534,7 +604,7 @@
   "expected": {
     "hitTests": [6, 4, 1, 15, 17, 2, 5],
     "similar": [[10], [8, 12], [7, 11], [], []],
-    "colorIndexes": [8, 4, 6, 1, 3, 8, 0, 8, 8, 8, 8, 8, 8, 8, 5, 8, 7, 2],
+    "colorIndexes": [9, 4, 6, 1, 3, 9, 0, 9, 9, 9, 9, 9, 9, 9, 5, 9, 7, 2],
     "segments": [
       ["See ", 0],
       ["@2_Row", 2],
@@ -597,6 +667,14 @@
           "title": "Header \"My Lists\"",
           "path": [0, 1, 2],
           "code": "App/ListScreen.swift:12"
+        },
+        {
+          "number": 9,
+          "text": "Move @8_Button here",
+          "target": 0,
+          "title": "Screen",
+          "path": [0],
+          "strokes": ["320,420 100,420 100,520"]
         }
       ],
       "references": [
@@ -1031,6 +1109,78 @@
           "width": 1073,
           "height": 900
         }
+      },
+      {
+        "shot": {
+          "x": 24,
+          "y": 24,
+          "width": 400,
+          "height": 650
+        },
+        "cards": [
+          {
+            "isLeft": false,
+            "origin": {
+              "x": 460,
+              "y": 198
+            }
+          },
+          {
+            "isLeft": false,
+            "origin": {
+              "x": 460,
+              "y": 294
+            }
+          }
+        ],
+        "environment": {
+          "x": 460,
+          "y": 24
+        },
+        "watermark": {
+          "isLeft": false,
+          "origin": {
+            "x": 460,
+            "y": 5.5
+          }
+        },
+        "size": {
+          "width": 764,
+          "height": 698
+        }
+      }
+    ],
+    "strokes": [
+      {
+        "simplified": [],
+        "formatted": "",
+        "segments": []
+      },
+      {
+        "simplified": [
+          [0, 0],
+          [100, 0],
+          [100, 50]
+        ],
+        "formatted": "0,0 100,0 100,50",
+        "segments": [
+          ["L", 92, 0],
+          ["Q", 100, 0, 100, 8],
+          ["L", 100, 50]
+        ]
+      },
+      {
+        "simplified": [
+          [0, 0],
+          [10, 0],
+          [10, 12]
+        ],
+        "formatted": "0,0 10,0 10,12",
+        "segments": [
+          ["L", 5, 0],
+          ["Q", 10, 0, 10, 6],
+          ["L", 10, 12]
+        ]
       }
     ],
     "crops": [
@@ -1041,8 +1191,8 @@
       { "x": 376, "width": 868 }
     ],
     "taskTitle": {
-      "placeholder": "Groceries Feedback: 4 changes",
-      "prompt": "- On Button \"Info\": Make it bigger\n- On Text field \"Title, Milk\": Align with @2_Row and @3_Nope\n- On ListScreen: Move @4_Button left of the title, like @1_Button\n- On Header \"My Lists\": Match @8_Button"
+      "placeholder": "Groceries Feedback: 5 changes",
+      "prompt": "- On Button \"Info\": Make it bigger\n- On Text field \"Title, Milk\": Align with @2_Row and @3_Nope\n- On ListScreen: Move @4_Button left of the title, like @1_Button\n- On Header \"My Lists\": Match @8_Button\n- On Screen: Move @8_Button here"
     }
   }
 }

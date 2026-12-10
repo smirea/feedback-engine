@@ -7,5 +7,6 @@ export * from "./problem.ts";
 export * from "./report.ts";
 export * from "./savedWebhooks.ts";
 export * from "./session.ts";
+export * from "./strokes.ts";
 export * from "./taskTitle.ts";
 export * from "./tree.ts";

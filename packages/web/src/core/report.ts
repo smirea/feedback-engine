@@ -1,5 +1,6 @@
 import type { Annotations } from "./annotations.ts";
 import { nearestSource, pathFrom, title, type Capture, type Frame } from "./model.ts";
+import { formatStroke } from "./strokes.ts";
 
 const round = (value: number) => Math.round(value * 10) / 10;
 
@@ -28,7 +29,7 @@ export type FeedbackReport = {
   size: { width: number; height: number };
   visible: Rect;
   environment: { name: string; value: string }[];
-  items: (Pointer & { number: number; text: string })[];
+  items: (Pointer & { number: number; text: string; strokes?: string[] })[];
   references: (Pointer & { number: number; token: string })[];
   context: { name: string; value: string }[];
   nodes: {
@@ -61,9 +62,10 @@ export function report(capture: Capture, annotations: Annotations): FeedbackRepo
     visible: rect(capture.visible),
     environment: capture.environment.map(({ name, value }) => ({ name, value })),
     items: annotations.items.map((item) => ({
-      number: annotations.number(item.target),
+      number: item.number,
       text: item.text,
       ...pointer(item.target),
+      strokes: item.strokes.length ? item.strokes.map(formatStroke) : undefined,
     })),
     references: annotations.used.map((reference) => ({
       number: reference.number,

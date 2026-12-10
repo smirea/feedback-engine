@@ -2,15 +2,23 @@ import {
   cards as metrics,
   connector,
   crop,
+  drawingBadgeRect,
   nearestSource,
   paletteColor,
   place,
+  screenNoteBadgeRect,
+  strokeBounds,
+  strokeCasingAlpha,
+  strokeCasingWidth,
+  strokePath,
+  strokeWidth,
   tag,
   title,
   type Annotations,
   type Card,
   type Frame,
   type Point,
+  type Stroke,
 } from "../core/index.ts";
 import type { Screen } from "./capture.ts";
 import { githubPath } from "./webhook.ts";
@@ -226,9 +234,46 @@ function watermark(context: CanvasRenderingContext2D, { isLeft, origin }: Card) 
   context.fillText(repository, x + side + 6, origin.y + side / 2);
 }
 
+function drawStrokes(
+  context: CanvasRenderingContext2D,
+  strokes: readonly Stroke[],
+  offset: Point,
+  color: string,
+) {
+  const paths = strokes.flatMap((stroke) => {
+    const built = strokePath(stroke);
+    if (!built) return [];
+    const path = new Path2D();
+    path.moveTo(built.start.x + offset.x, built.start.y + offset.y);
+    for (const segment of built.segments) {
+      if (segment.kind === "line") {
+        path.lineTo(segment.to.x + offset.x, segment.to.y + offset.y);
+      } else {
+        path.quadraticCurveTo(
+          segment.control.x + offset.x,
+          segment.control.y + offset.y,
+          segment.to.x + offset.x,
+          segment.to.y + offset.y,
+        );
+      }
+    }
+    return [path];
+  });
+  if (!paths.length) return;
+  context.lineCap = "round";
+  context.lineJoin = "round";
+  context.lineWidth = strokeCasingWidth;
+  context.strokeStyle = `rgb(255 255 255 / ${strokeCasingAlpha})`;
+  for (const path of paths) context.stroke(path);
+  context.lineWidth = strokeWidth;
+  context.strokeStyle = color;
+  for (const path of paths) context.stroke(path);
+}
+
 /**
- * The image export: the screenshot with numbered boxes, each item's text and code location in a card beside it, a
- * tagged box for each referenced node, and the capture's environment, so the one file is enough on its own.
+ * The image export: the screenshot with numbered boxes, freehand drawings, each item's text and code location in a
+ * card beside it, a tagged box for each referenced node, and the capture's environment, so the one file is enough on
+ * its own.
  */
 export function annotatedImage(
   { capture, picture, pixelRatio }: Screen,
@@ -240,7 +285,9 @@ export function annotatedImage(
   const context = canvas.getContext("2d")!;
 
   const app = capture.environment.find((entry) => entry.name === "App")?.value ?? "App";
-  const flagged = new Set(annotations.items.map((item) => item.target));
+  const flagged = new Set(
+    annotations.items.filter((item) => item.target > 0).map((item) => item.target),
+  );
   const unflagged = annotations.used.filter((reference) => !flagged.has(reference.target));
   const environment = layout(
     context,
@@ -291,6 +338,7 @@ export function annotatedImage(
   );
   const environmentHeight = heightOf(environment);
 
+  let screenNotes = 0;
   const items = annotations.items.map((item) => {
     const node = capture.nodes[item.target]!;
     const source = nearestSource(capture, item.target);
@@ -322,10 +370,17 @@ export function annotatedImage(
     );
     const body = Math.max(heightOf(text), badgeSize) + padding * 2;
     const footerHeight = heightOf(footer) + footerPadding * 2;
+    const bounds = strokeBounds(item.strokes);
+    const pureDrawing = item.target === 0 && item.strokes.length > 0;
+    const screenNoteIndex = item.target === 0 && !pureDrawing ? screenNotes++ : -1;
     return {
       target: item.target,
-      number: annotations.number(item.target),
-      color: paletteColor(annotations.colorIndex(item.target)),
+      number: item.number,
+      color: paletteColor(item.number - 1),
+      strokes: item.strokes,
+      bounds,
+      pureDrawing,
+      screenNoteIndex,
       text,
       footer,
       body,
@@ -333,25 +388,41 @@ export function annotatedImage(
     };
   });
 
+  const markedFrames: Frame[] = [];
+  for (const item of items) {
+    if (!item.pureDrawing) markedFrames.push(capture.nodes[item.target]!.frame);
+    if (item.bounds) markedFrames.push(item.bounds);
+  }
+  for (const reference of annotations.used) {
+    markedFrames.push(capture.nodes[reference.target]!.frame);
+  }
   const columns = crop(
-    [...items.map((item) => item.target), ...annotations.used.map((reference) => reference.target)].map(
-      (target) => capture.nodes[target]!.frame,
-    ),
+    markedFrames,
     capture.nodes.slice(1).map((node) => node.frame),
     capture.size,
     capture.visible.height,
   );
-  const cropped = (target: number) => {
-    const { frame } = capture.nodes[target]!;
-    return { ...frame, x: frame.x - columns.x };
-  };
+  const croppedFrame = (frame: Frame): Frame => ({ ...frame, x: frame.x - columns.x });
+  const cropped = (target: number) => croppedFrame(capture.nodes[target]!.frame);
+  const croppedScreen: Frame = { x: 0, y: 0, width: columns.width, height: capture.size.height };
+  const shiftedStrokes = (strokes: readonly Stroke[]): Stroke[] =>
+    strokes.map((stroke) => stroke.map((point) => ({ x: point.x - columns.x, y: point.y })));
+  const anchors = items.map((item) =>
+    item.pureDrawing
+      ? drawingBadgeRect(shiftedStrokes(item.strokes), croppedScreen, badgeSize)!
+      : item.screenNoteIndex > 0
+        ? screenNoteBadgeRect(item.screenNoteIndex, croppedScreen, badgeSize)
+        : cropped(item.target),
+  );
+  const extents = items.flatMap((item) => (item.bounds ? [croppedFrame(item.bounds)] : []));
   const placed = place(
-    items.map((item) => cropped(item.target)),
+    anchors,
     items.map((item) => item.height),
     { width: columns.width, height: capture.size.height },
     environmentHeight,
     capture.visible.height,
     annotations.used.map((reference) => cropped(reference.target)),
+    extents,
   );
   const { shot, size } = placed;
   const exportScale = Math.min(pixelRatio, Math.sqrt(pixelBudget / (size.width * size.height)));
@@ -373,26 +444,55 @@ export function annotatedImage(
 
   const inShot = (frame: Frame) => ({ ...frame, x: frame.x + shot.x, y: frame.y + shot.y });
   for (const [index, item] of items.entries()) {
-    const target = inShot(cropped(item.target));
-    dashedBox(context, target, item.color);
-    const { start, control1, control2, end } = connector(placed.cards[index]!, target);
+    if (!item.pureDrawing && item.screenNoteIndex <= 0) {
+      dashedBox(context, inShot(anchors[index]!), item.color);
+    }
+  }
+  for (const reference of annotations.used) {
+    if (!flagged.has(reference.target)) {
+      dashedBox(
+        context,
+        inShot(cropped(reference.target)),
+        paletteColor(annotations.colorIndex(reference.target)),
+      );
+    }
+  }
+
+  // Draw freehand strokes above dashed boxes and below badges, clipped to the screenshot.
+  context.save();
+  roundedRect(context, shot, 12);
+  context.clip();
+  for (const item of items) {
+    if (item.strokes.length) {
+      drawStrokes(context, item.strokes, { x: shot.x - columns.x, y: shot.y }, item.color);
+    }
+  }
+  context.restore();
+
+  for (const [index, item] of items.entries()) {
+    const anchor = inShot(anchors[index]!);
+    const { start, control1, control2, end } = connector(placed.cards[index]!, anchor);
     context.beginPath();
     context.moveTo(start.x, start.y);
     context.bezierCurveTo(control1.x, control1.y, control2.x, control2.y, end.x, end.y);
     context.lineWidth = stroke;
     context.strokeStyle = withAlpha(item.color, 0.6);
     context.stroke();
-    dot(context, end, item.color);
-    badge(context, item.number, item.color, {
-      x: clamp(target.x, shot.x + badgeSize / 2 + 2, shot.x + shot.width - badgeSize / 2 - 2),
-      y: clamp(target.y, shot.y + badgeSize / 2 + 2, shot.y + shot.height - badgeSize / 2 - 2),
-    });
+    const badgeAnchored = item.pureDrawing || item.screenNoteIndex > 0;
+    if (!badgeAnchored) dot(context, end, item.color);
+    const badgeCenter = badgeAnchored
+      ? { x: anchor.x + badgeSize / 2, y: anchor.y + badgeSize / 2 }
+      : {
+          x: clamp(anchor.x, shot.x + badgeSize / 2 + 2, shot.x + shot.width - badgeSize / 2 - 2),
+          y: clamp(anchor.y, shot.y + badgeSize / 2 + 2, shot.y + shot.height - badgeSize / 2 - 2),
+        };
+    badge(context, item.number, item.color, badgeCenter);
+    if (badgeAnchored) dot(context, end, item.color);
   }
 
   for (const reference of annotations.used) {
     const color = paletteColor(annotations.colorIndex(reference.target));
     const target = inShot(cropped(reference.target));
-    if (!flagged.has(reference.target)) dashedBox(context, target, color);
     referenceTag(context, tag(reference), color, { x: target.x + target.width, y: target.y }, shot);
   }
 
@@ -420,7 +520,7 @@ export function annotatedImage(
       x: origin.x + padding,
       y: origin.y + item.body + footerPadding,
     });
-    dot(context, connector(placed.cards[index]!, inShot(cropped(item.target))).start, item.color);
+    dot(context, connector(placed.cards[index]!, inShot(anchors[index]!)).start, item.color);
   }
 
   drawText(context, environment, placed.environment);

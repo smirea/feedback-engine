@@ -208,6 +208,7 @@ function arrange(
   environmentHeight: number,
   viewport: number,
   references: Frame[],
+  extents: Frame[],
 ): Arrangement {
   const { margin, column, gutter, spacing, rightColumnPenalty, crossingPenalty, watermark } = cards;
   const shot = {
@@ -257,7 +258,7 @@ function arrange(
 
   const lowest = Math.max(
     0,
-    ...[...targets, ...references].map((frame) => frame.y + frame.height),
+    ...[...targets, ...references, ...extents].map((frame) => frame.y + frame.height),
     ...placed.map((card, index) => card.origin.y + heights[index]! - shot.y),
   );
   shot.height = Math.min(screen.height, Math.max(viewport, lowest + viewport / 2));
@@ -297,9 +298,10 @@ export function place(
   environmentHeight: number,
   viewport: number,
   references: Frame[] = [],
+  extents: Frame[] = [],
 ): Layout {
   const build = (columns: Columns) =>
-    arrange(columns, targets, heights, screen, environmentHeight, viewport, references);
+    arrange(columns, targets, heights, screen, environmentHeight, viewport, references, extents);
   const both = build("both");
   const single = [build("left"), build("right")]
     .filter((option) => option.crossings === 0 && option.size.height <= both.size.height)

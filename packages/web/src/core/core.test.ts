@@ -7,12 +7,15 @@ import {
   crop,
   cut,
   describe,
+  formatStroke,
   hitTest,
   place,
   report,
   reportJSON,
   Session,
   similar,
+  simplifyStroke,
+  strokePath,
   tag,
   taskTitle,
   title,
@@ -372,20 +375,123 @@ test("unshared items are the ones no completed share included", () => {
 
 test("discarding in the field removes the item being edited with its unsaved changes, or else clears the draft", () => {
   const session = new Session(captureOf(rowScene()));
-  session.pick({ x: 50, y: 300 });
+  session.pick({ x: 50, y: 220 });
   session.text = "Too empty";
   session.submit();
+  session.pick({ x: 50, y: 220 });
   session.text = "Far too empty";
   session.discard();
   expect(session.items).toEqual([]);
+  session.pick({ x: 50, y: 220 });
   session.text = "Empty";
   session.submit();
+  session.pick({ x: 50, y: 220 });
   expect(session.text).toBe("Empty");
   session.pick({ x: 350, y: 220 });
   session.text = "Wrong color";
+  session.addStroke([
+    { x: 10, y: 10 },
+    { x: 40, y: 10 },
+  ]);
   session.discard();
   expect(session.text).toBe("");
+  expect(session.strokes).toEqual([]);
   expect(session.items.map((item) => item.text)).toEqual(["Empty"]);
+});
+
+test("draw mode ignores taps outside referencing, supports multiple screen drawings, and keeps draft strokes separate from edited items", () => {
+  const session = new Session(captureOf(rowScene()));
+  session.mode = "draw";
+  // Tap in Draw mode does not move the target.
+  session.pick({ x: 50, y: 220 });
+  expect(session.target.id).toBe(0);
+
+  // First stroke reserves #1 so an `@` reference typed afterward takes #2.
+  expect(
+    session.addStroke([
+      { x: 10, y: 10 },
+      { x: 11, y: 11 },
+    ]),
+  ).toBe(false);
+  expect(
+    session.addStroke([
+      { x: 20, y: 30 },
+      { x: 120, y: 30 },
+    ]),
+  ).toBe(true);
+  expect(session.activeColorIndex).toBe(0);
+  expect(session.isTyping).toBe(true);
+  expect(session.canSubmit).toBe(false);
+
+  // Typing `@` temporarily allows picking references even in Draw mode.
+  session.text = "Move @";
+  session.pick({ x: 350, y: 220 });
+  session.insertReference();
+  session.text += "here";
+  expect(session.canSubmit).toBe(true);
+  session.submit();
+
+  // Mode stays sticky in Draw and target returns to a fresh Screen draft (not editing #1).
+  expect(session.mode).toBe("draw");
+  expect(session.editing).toBeUndefined();
+  expect(session.items.map((item) => [item.number, item.target, item.strokes.length])).toEqual([
+    [1, 0, 1],
+  ]);
+
+  // Second pure drawing gets its own number (#3) and never overwrites #1.
+  session.addStroke([
+    { x: 20, y: 80 },
+    { x: 80, y: 140 },
+  ]);
+  expect(session.activeColorIndex).toBe(2);
+  session.text = "And align this";
+
+  // Visiting #1 hides the paused draft strokes and edits #1's own strokes; unsaved edits drop on leaving.
+  const firstId = session.items[0]!.id;
+  session.editItem(firstId);
+  expect(session.editing?.id).toBe(firstId);
+  expect(session.strokes).toHaveLength(1);
+  session.addStroke([
+    { x: 10, y: 50 },
+    { x: 60, y: 50 },
+  ]);
+  expect(session.canSubmit).toBe(true);
+  expect(session.undoStroke()).toBe(true);
+  expect(session.canSubmit).toBe(false);
+  session.addStroke([
+    { x: 10, y: 50 },
+    { x: 60, y: 50 },
+  ]);
+  session.select(0);
+  expect(session.items[0]!.strokes).toHaveLength(1);
+  // Paused draft text and strokes survive intact.
+  expect(session.text).toBe("And align this");
+  expect(session.strokes).toHaveLength(1);
+  session.submit();
+  expect(session.items.map((item) => [item.number, item.target, item.strokes.length])).toEqual([
+    [1, 0, 1],
+    [3, 0, 1],
+  ]);
+});
+
+test("multiple text-only screen notes get distinct numbers and edit independently by id", () => {
+  const session = new Session(captureOf(rowScene()));
+  session.text = "Overall contrast is low";
+  session.submit();
+  expect(session.editing).toBeUndefined();
+  session.text = "Header spacing feels tight";
+  session.submit();
+  expect(session.items.map((item) => [item.number, item.target, item.text])).toEqual([
+    [1, 0, "Overall contrast is low"],
+    [2, 0, "Header spacing feels tight"],
+  ]);
+  session.editItem(session.items[0]!.id);
+  session.text = "Overall contrast is much too low";
+  session.submit();
+  expect(session.items.map((item) => [item.number, item.target, item.text])).toEqual([
+    [1, 0, "Overall contrast is much too low"],
+    [2, 0, "Header spacing feels tight"],
+  ]);
 });
 
 test("a new item holds its number before the nodes it references, and an edit references after the last number", () => {
@@ -506,8 +612,12 @@ test("the shared fixture gives the same answers as on iOS", () => {
   const capture: Capture = { ...fixture, nodes, date: new Date(fixture.captured) };
   const annotations = new Annotations();
   for (const step of fixture.annotate) {
-    if (step.submit !== undefined) annotations.submit(step.submit, step.on!);
-    else if (step.reserve) annotations.reserve();
+    if (step.submit !== undefined) {
+      const strokes = (step.strokes ?? []).map((stroke) =>
+        stroke.map(([x, y]) => ({ x: x!, y: y! })),
+      );
+      annotations.submit(step.submit, step.on!, strokes);
+    } else if (step.reserve) annotations.reserve();
     else annotations.reference(nodes[step.reference!]!);
   }
   const { expected } = fixture;
@@ -532,9 +642,25 @@ test("the shared fixture gives the same answers as on iOS", () => {
         cards.environmentHeight,
         cards.viewport,
         cards.references,
+        cards.extents ?? [],
       ),
     ),
   ).toEqual(expected.cards);
+  expect(
+    fixture.strokes.map((case_) => {
+      const simplified = simplifyStroke(case_.points.map(([x, y]) => ({ x: x!, y: y! })));
+      const path = strokePath(simplified);
+      return {
+        simplified: simplified.map((point) => [point.x, point.y]),
+        formatted: formatStroke(simplified),
+        segments: (path?.segments ?? []).map((segment) =>
+          segment.kind === "line"
+            ? ["L", segment.to.x, segment.to.y]
+            : ["Q", segment.control.x, segment.control.y, segment.to.x, segment.to.y],
+        ),
+      };
+    }),
+  ).toEqual(expected.strokes);
   expect(
     fixture.crops.map((case_) => crop(case_.marked, case_.nodes, case_.screen, case_.viewport)),
   ).toEqual(expected.crops);

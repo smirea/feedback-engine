@@ -2,6 +2,7 @@ import { Annotations, type FeedbackItem, type Reference } from "./annotations.ts
 import { hitTest, pathFrom, similar, type Capture, type Node, type Point } from "./model.ts";
 import type { Problem } from "./problem.ts";
 import { reportJSON } from "./report.ts";
+import { cloneStrokes, simplifyStroke, strokesEqual, type Stroke } from "./strokes.ts";
 
 /**
  * Tapping a toast with a link opens it, such as the task a post created. One with a problem is red and stays until it
@@ -9,16 +10,25 @@ import { reportJSON } from "./report.ts";
  */
 export type Toast = { text: string; link?: string; problem?: Problem };
 
+export type EditorMode = "select" | "draw";
+
 /** The editor's state and rules, without any drawing. */
 export class Session {
   readonly capture: Capture;
   picked = 0;
   /** How far up from the picked node the target sits. 0 is the picked node itself. */
   level = 0;
+  mode: EditorMode = "select";
+  /** Explicit id of the item being edited, so multiple Screen-level drawings can be edited individually. */
+  private editingId: string | undefined;
   /** A new item's text. It survives visits to targets that already have feedback. */
   draft = "";
-  /** Unsaved changes to the target's existing feedback, dropped when the target changes. */
+  /** A new item's strokes. They survive visits to existing items, matching `draft`. */
+  draftStrokes: Stroke[] = [];
+  /** Unsaved changes to the edited item's text, dropped when the edited item changes. */
   private revision: string | undefined;
+  /** Unsaved changes to the edited item's strokes, dropped when the edited item changes. */
+  private strokeRevision: Stroke[] | undefined;
   toast: Toast | undefined;
   readonly annotations = new Annotations();
   /** What a tap picks while the text ends in `@`, and how far up from it the reference sits. */
@@ -59,9 +69,9 @@ export class Session {
       : similar(this.capture, this.target.id);
   }
 
-  /** The item on the target itself. Its parent's or child's feedback belongs to that level. */
-  get editing() {
-    return this.items.find((item) => item.target === this.target.id);
+  /** The item currently being edited, if any. */
+  get editing(): FeedbackItem | undefined {
+    return this.editingId ? this.items.find((item) => item.id === this.editingId) : undefined;
   }
 
   get text() {
@@ -72,6 +82,17 @@ export class Session {
     if (this.editing) this.revision = value;
     else this.draft = value;
     if (!this.isReferencing) this.referencePick = undefined;
+  }
+
+  get strokes(): Stroke[] {
+    return this.editing ? (this.strokeRevision ?? this.editing.strokes) : this.draftStrokes;
+  }
+
+  /** Palette index for the currently composed draft or edited item. */
+  get activeColorIndex() {
+    return this.editing
+      ? this.editing.number - 1
+      : this.annotations.draftColorIndex(this.target.id);
   }
 
   /** Typing `@` at the start of a word makes the next tap pick a node to reference instead of moving the target. Typing anything else leaves the mode. */
@@ -119,22 +140,60 @@ export class Session {
     this.text = `${this.text.slice(0, -1)}${this.annotations.reference(node).token} `;
   }
 
+  /** Simplifies and appends a freehand stroke to the active item or draft. Returns false when dropped as too short. */
+  addStroke(rawPoints: readonly Point[]): boolean {
+    const stroke = simplifyStroke(rawPoints);
+    if (stroke.length < 2) return false;
+    if (this.editing) {
+      this.strokeRevision = [...cloneStrokes(this.strokes), stroke];
+    } else {
+      this.annotations.reserve();
+      this.draftStrokes = [...this.draftStrokes, stroke];
+    }
+    return true;
+  }
+
+  /** Removes the last stroke from the active item or draft. */
+  undoStroke(): boolean {
+    if (this.strokes.length === 0) return false;
+    if (this.editing) {
+      this.strokeRevision = cloneStrokes(this.strokes.slice(0, -1));
+    } else {
+      this.draftStrokes = this.draftStrokes.slice(0, -1);
+      if (this.draftStrokes.length === 0 && this.draft === "") {
+        this.annotations.releaseTrailingReservation();
+      }
+    }
+    return true;
+  }
+
   private get trimmed() {
     return this.text.trim();
   }
 
-  get canSubmit() {
-    return this.trimmed !== "" && this.trimmed !== this.editing?.text;
+  private get strokesChanged() {
+    return this.editing !== undefined && !strokesEqual(this.strokes, this.editing.strokes);
   }
 
-  /** Closing would lose a new item's text or changes to an existing one. */
+  get canSubmit() {
+    if (this.trimmed === "") return false;
+    if (!this.editing) return true;
+    return this.trimmed !== this.editing.text || this.strokesChanged;
+  }
+
+  /** Closing would lose a new item's text/strokes or unsaved changes to an existing one. */
   get isTyping() {
-    return this.draft.trim() !== "" || (this.editing !== undefined && this.canSubmit);
+    return (
+      this.draft.trim() !== "" ||
+      this.draftStrokes.length > 0 ||
+      (this.editing !== undefined && this.canSubmit)
+    );
   }
 
   /**
    * A tap inside an item's box selects that item, so its feedback comes back. Tapping the same spot again drills
    * down to the most specific node. Screens and layers cover everything, so their feedback never captures a tap.
+   * In Draw mode (outside `@` referencing), a tap does nothing.
    */
   pick(point: Point) {
     const id = hitTest(this.capture, point);
@@ -142,7 +201,8 @@ export class Session {
       this.pickReference(id);
       return;
     }
-    const flagged = new Set(this.items.map((item) => item.target));
+    if (this.mode === "draw") return;
+    const flagged = new Set(this.items.filter((item) => item.target > 0).map((item) => item.target));
     const level = Math.max(
       0,
       pathFrom(this.capture, id).findIndex(
@@ -163,36 +223,75 @@ export class Session {
     });
   }
 
+  /** Opens an existing item for editing by its id, including Screen-level drawings. */
+  editItem(id: string) {
+    const item = this.items.find((candidate) => candidate.id === id);
+    if (!item) return;
+    const before = this.editingId;
+    this.picked = item.target;
+    this.level = 0;
+    this.editingId = item.id;
+    if (this.editingId !== before) {
+      this.revision = undefined;
+      this.strokeRevision = undefined;
+    }
+    if (!this.isReferencing) this.referencePick = undefined;
+  }
+
   step(level: number) {
     this.retarget(() => {
       this.level = level;
     });
   }
 
-  /** Unsaved changes stay while the same node remains the target, such as a second tap on it. */
+  /** Unsaved changes stay while the same item remains edited, such as a second tap on it. */
   private retarget(change: () => void) {
-    const before = this.target.id;
+    const before = this.editingId;
     change();
-    if (this.target.id !== before) this.revision = undefined;
+    const targetId = this.target.id;
+    this.editingId =
+      targetId > 0 ? this.items.find((item) => item.target === targetId)?.id : undefined;
+    if (this.editingId !== before) {
+      this.revision = undefined;
+      this.strokeRevision = undefined;
+    }
     if (!this.isReferencing) this.referencePick = undefined;
   }
 
   submit() {
     const text = this.trimmed;
     if (!text) return;
-    if (!this.editing) this.draft = "";
-    this.annotations.submit(text, this.target.id);
+    const strokes = cloneStrokes(this.strokes);
+    if (this.editing) {
+      this.annotations.update(this.editing.id, text, strokes);
+      this.revision = undefined;
+      this.strokeRevision = undefined;
+    } else {
+      this.draft = "";
+      this.draftStrokes = [];
+      this.annotations.submit(text, this.target.id, strokes);
+    }
     this.select(0);
   }
 
-  /** The x in the field: removes the item being edited, or clears a new item's draft. */
+  /** The x in the field: removes the item being edited, or clears a new item's draft text and strokes. */
   discard() {
-    if (this.editing) this.remove(this.editing.id);
-    else this.text = "";
+    if (this.editing) {
+      this.remove(this.editing.id);
+    } else {
+      this.draft = "";
+      this.draftStrokes = [];
+      this.referencePick = undefined;
+      this.annotations.releaseTrailingReservation();
+    }
   }
 
   remove(id: string) {
-    if (this.editing?.id === id) this.revision = undefined;
+    if (this.editingId === id) {
+      this.editingId = undefined;
+      this.revision = undefined;
+      this.strokeRevision = undefined;
+    }
     this.annotations.remove(id);
     if (!this.isReferencing) this.referencePick = undefined;
   }

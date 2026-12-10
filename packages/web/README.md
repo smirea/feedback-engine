@@ -241,6 +241,7 @@ It links the skill into `.agents/skills/feedback-accessibility`, where agents th
 The editor works as on iOS, with these differences:
 
 - Hover the screenshot to see what a click would select.
+- Click the pen icon on the right of the field to switch between Select mode and Draw mode. In Draw mode, drag on the screenshot to draw freehand strokes in the feedback's color (two fingers pan and pinch on touch screens); typing `@` still lets you click elements to reference. Press Escape to leave Draw mode before closing, and Cmd/Ctrl+Z (or the floating undo button) to undo the last stroke.
 - Hold Ctrl and scroll, or pinch on a trackpad, to zoom up to 4×.
 - Enter adds the feedback. Shift with Enter adds a line.
 - Each item in the list under the field has an x that removes it, in place of the swipe on iOS.

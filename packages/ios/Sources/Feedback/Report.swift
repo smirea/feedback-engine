@@ -28,9 +28,10 @@ extension Report {
             environment: capture.environment.map { .init(name: $0.name, value: $0.value) },
             items: annotations.items.map { item in
                 .init(
-                    number: annotations.number(of: item.target), text: item.text, target: item.target, title: capture.nodes[item.target].title,
+                    number: item.number, text: item.text, target: item.target, title: capture.nodes[item.target].title,
                     path: capture.path(from: item.target).reversed().map(\.id),
-                    code: capture.nearestComponent(from: item.target)?.source?.description
+                    code: capture.nearestComponent(from: item.target)?.source?.description,
+                    strokes: item.strokes.isEmpty ? nil : item.strokes.map(Strokes.format)
                 )
             },
             references: annotations.used.map { reference in
@@ -87,6 +88,7 @@ private struct JSONDocument: Encodable {
         /// Node ids from the screen down to the target.
         let path: [Int]
         let code: String?
+        let strokes: [String]?
     }
 
     struct Reference: Encodable {

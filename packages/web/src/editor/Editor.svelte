@@ -2,16 +2,23 @@
 
 <script lang="ts">
   import {
+    cards as metrics,
+    drawingBadgeCenter,
     hitTest,
     nearestComponent,
     nearestSource,
     paletteColor,
     Problem,
     Session,
+    strokeCasingAlpha,
+    strokeCasingWidth,
+    strokeSVGPath,
+    strokeWidth,
     tag,
     taskTitle,
     title,
     type Frame,
+    type Point,
     type SavedWebhook,
   } from "../core/index.ts";
   import type { Screen } from "../dom/capture.ts";
@@ -53,7 +60,12 @@
   /** `Session` is plain TypeScript, so every change to it goes through `act`, and everything drawn reads `view`. */
   let version = $state(0);
   const act = (change: () => void) => {
+    const beforeEditing = session.editing?.id;
+    const beforeTarget = session.target.id;
     change();
+    if (session.editing?.id !== beforeEditing || session.target.id !== beforeTarget) {
+      lastEdit = { kind: "text" };
+    }
     version += 1;
   };
   const view = $derived.by(() => {
@@ -63,6 +75,10 @@
     const target = session.target;
     const referencePath = session.referencePath;
     const referenceLevel = Math.min(session.referenceLevel, referencePath.length - 1);
+    const editing = session.editing;
+    const strokes = session.strokes;
+    const screenBounds: Frame = { x: 0, y: 0, width: capture.size.width, height: capture.size.height };
+    let screenNotes = 0;
     return {
       path,
       level,
@@ -72,17 +88,32 @@
       source: nearestSource(capture, target.id),
       data: target.data ?? nearestComponent(capture, target.id)?.data,
       similar: session.similar,
-      items: session.items.map((item) => ({
-        ...item,
-        number: session.annotations.number(item.target),
-        color: paletteColor(session.colorIndex(item.target)),
-        title: title(capture.nodes[item.target]!),
-      })),
+      mode: session.mode,
+      isDrawing: session.mode === "draw" && !session.isReferencing,
+      strokes,
+      activeColor: paletteColor(session.activeColorIndex),
+      items: session.items.map((item) => {
+        const currentStrokes = item.id === editing?.id ? strokes : item.strokes;
+        const pureDrawing = item.target === 0 && item.strokes.length > 0;
+        const screenNoteIndex = item.target === 0 && !pureDrawing ? screenNotes++ : -1;
+        const badgeCenter = pureDrawing
+          ? drawingBadgeCenter(currentStrokes, screenBounds, metrics.badge)
+          : undefined;
+        return {
+          ...item,
+          strokes: currentStrokes,
+          pureDrawing,
+          screenNoteIndex,
+          badgeCenter,
+          color: paletteColor(item.number - 1),
+          title: title(capture.nodes[item.target]!),
+        };
+      }),
       references: session.visibleReferences.map((reference) => ({
         ...reference,
         color: paletteColor(session.colorIndex(reference.target)),
       })),
-      editing: session.editing,
+      editing,
       text: session.text,
       canSubmit: session.canSubmit,
       isReferencing: session.isReferencing,
@@ -95,12 +126,24 @@
 
   let dialog = $state<HTMLDialogElement>();
   let pane = $state<HTMLElement>();
+  let canvasEl = $state<HTMLElement>();
   let sharp = $state<HTMLCanvasElement>();
+  let liveCasing = $state<SVGPathElement>();
+  let liveInk = $state<SVGPathElement>();
   let field = $state<HTMLTextAreaElement>();
   let paneSize = $state({ width: 0, height: 0 });
   let zoom = $state(1);
   let hover = $state<number>();
   let showsInfo = $state(false);
+  /** Keeps Cmd/Ctrl+Z scoped to strokes on the active item until the user types or switches items. */
+  let lastEdit: { kind: "text" } | { kind: "stroke"; itemId: string | undefined } = {
+    kind: "text",
+  };
+  let closing = false;
+  /** Live freehand stroke kept outside Svelte reactivity for 120 Hz drawing. */
+  let activeStroke:
+    | { pointerId: number; pointerType: string; points: Point[]; lastClient: Point }
+    | undefined;
   /** The list of items starts open beside the screenshot, and closed under it on a phone, where it would cover the picture. */
   let showsItems = $state(matchMedia("(min-width: 900px)").matches);
   let showsShare = $state(false);
@@ -232,12 +275,46 @@
     return { x: (event.clientX - rect.left) / scale, y: (event.clientY - rect.top) / scale };
   };
 
-  function zoomTo(next: number, center: { x: number; y: number }) {
+  const clampedPoint = (clientX: number, clientY: number): Point => {
+    const rect = canvasEl!.getBoundingClientRect();
+    return {
+      x: Math.min(Math.max((clientX - rect.left) / scale, 0), capture.size.width),
+      y: Math.min(Math.max((clientY - rect.top) / scale, 0), capture.size.height),
+    };
+  };
+
+  function paintLive() {
+    const d = activeStroke ? strokeSVGPath(activeStroke.points) : "";
+    liveCasing?.setAttribute("d", d);
+    liveInk?.setAttribute("d", d);
+  }
+
+  function cancelLiveStroke() {
+    if (!activeStroke) return;
+    try {
+      canvasEl?.releasePointerCapture(activeStroke.pointerId);
+    } catch {
+      // Capture may already have been released.
+    }
+    activeStroke = undefined;
+    paintLive();
+  }
+
+  $effect(() => {
+    if (!view.isDrawing) cancelLiveStroke();
+    else hover = undefined;
+  });
+
+  function zoomTo(
+    next: number,
+    center: { x: number; y: number },
+    previousCenter = center,
+  ) {
     if (!pane) return;
     const clamped = Math.min(maxZoom, Math.max(1, next));
     const rect = pane.getBoundingClientRect();
-    const x = (pane.scrollLeft + center.x - rect.left) / zoom;
-    const y = (pane.scrollTop + center.y - rect.top) / zoom;
+    const x = (pane.scrollLeft + previousCenter.x - rect.left) / zoom;
+    const y = (pane.scrollTop + previousCenter.y - rect.top) / zoom;
     zoom = clamped;
     queueMicrotask(() =>
       pane?.scrollTo({
@@ -254,7 +331,7 @@
   }
 
   const touches = new Map<number, { x: number; y: number }>();
-  let pinch: { distance: number; zoom: number } | undefined;
+  let pinch: { distance: number; zoom: number; lastCenter: Point } | undefined;
   const spread = () => {
     const [a, b] = [...touches.values()];
     return {
@@ -270,14 +347,97 @@
       return;
     }
     touches.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (touches.size >= 2 && activeStroke?.pointerType === "touch") cancelLiveStroke();
     if (touches.size !== 2) return;
     const { distance, center } = spread();
-    pinch ??= { distance, zoom };
-    zoomTo(pinch.zoom * (distance / pinch.distance), center);
+    pinch ??= { distance, zoom, lastCenter: center };
+    const previousCenter = pinch.lastCenter;
+    pinch.lastCenter = center;
+    zoomTo(pinch.zoom * (distance / pinch.distance), center, previousCenter);
+  }
+
+  function appendLivePoint(point: Point, force = false) {
+    if (!activeStroke) return;
+    const last = activeStroke.points.at(-1);
+    if (!last) {
+      activeStroke.points.push(point);
+      return;
+    }
+    if (force) {
+      if (last.x !== point.x || last.y !== point.y) activeStroke.points.push(point);
+      return;
+    }
+    if (Math.hypot(point.x - last.x, point.y - last.y) >= 1.5) activeStroke.points.push(point);
+  }
+
+  function canvasPointerDown(event: PointerEvent) {
+    if (!view.isDrawing) return;
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+    if (activeStroke && activeStroke.pointerType !== "touch") return;
+    if (event.pointerType === "touch" && touches.size >= 1) {
+      cancelLiveStroke();
+      return;
+    }
+    event.preventDefault();
+    hover = undefined;
+    canvasEl?.setPointerCapture(event.pointerId);
+    const point = clampedPoint(event.clientX, event.clientY);
+    activeStroke = {
+      pointerId: event.pointerId,
+      pointerType: event.pointerType,
+      points: [point],
+      lastClient: { x: event.clientX, y: event.clientY },
+    };
+    paintLive();
+  }
+
+  function canvasPointerMove(event: PointerEvent) {
+    if (activeStroke && activeStroke.pointerId === event.pointerId) {
+      const coalesced = event.getCoalescedEvents?.();
+      const samples = coalesced?.length ? coalesced : [event];
+      for (const sample of samples) appendLivePoint(clampedPoint(sample.clientX, sample.clientY));
+      activeStroke.lastClient = { x: event.clientX, y: event.clientY };
+      paintLive();
+      return;
+    }
+    if (!view.isDrawing && event.pointerType !== "touch") {
+      hover = hitTest(capture, pointAt(event));
+    } else {
+      hover = undefined;
+    }
+  }
+
+  function canvasPointerEnd(event: PointerEvent) {
+    if (!activeStroke || activeStroke.pointerId !== event.pointerId) return;
+    if (event.type === "pointerup") appendLivePoint(clampedPoint(event.clientX, event.clientY), true);
+    const points = activeStroke.points;
+    const commit = event.type === "pointerup";
+    cancelLiveStroke();
+    if (commit) {
+      act(() => {
+        if (session.addStroke(points)) {
+          lastEdit = { kind: "stroke", itemId: session.editing?.id };
+        }
+      });
+    }
+  }
+
+  function handlePaneScroll() {
+    sharpen();
+    if (activeStroke && activeStroke.pointerType === "mouse") {
+      appendLivePoint(clampedPoint(activeStroke.lastClient.x, activeStroke.lastClient.y));
+      paintLive();
+    }
   }
 
   function submit() {
+    lastEdit = { kind: "text" };
     act(() => session.submit());
+  }
+
+  function closeEditor() {
+    closing = true;
+    engine.close();
   }
 
   function keydown(event: KeyboardEvent) {
@@ -288,7 +448,30 @@
     }
   }
 
-  function requestClose() {
+  function handleDialogKeydown(event: KeyboardEvent) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      requestClose(true);
+      return;
+    }
+    if (editing || pending || posting || confirmsClose || failure) return;
+    if (
+      (event.metaKey || event.ctrlKey) &&
+      !event.shiftKey &&
+      !event.altKey &&
+      event.key.toLowerCase() === "z" &&
+      lastEdit.kind === "stroke" &&
+      lastEdit.itemId === session.editing?.id &&
+      session.strokes.length > 0
+    ) {
+      event.preventDefault();
+      act(() => {
+        session.undoStroke();
+      });
+    }
+  }
+
+  function requestClose(fromEscape = false) {
     // The error is drawn over the other sheets, so it is the one to leave first.
     if (failure) {
       failure = undefined;
@@ -297,10 +480,14 @@
     } else if (showsInfo || showsShare || posting || pending || editing) {
       showsInfo = showsShare = false;
       posting = pending = editing = undefined;
+    } else if (fromEscape && session.mode === "draw") {
+      act(() => {
+        session.mode = "select";
+      });
     } else if (session.isTyping || session.unshared.length) {
       confirmsClose = true;
     } else {
-      engine.close();
+      closeEditor();
     }
   }
 
@@ -413,6 +600,7 @@
   bind:this={dialog}
   class="editor"
   aria-label="Feedback"
+  onkeydown={handleDialogKeydown}
   onpointerdown={(event) => {
     const target = event.target as Element;
     if (showsInfo && !target.closest(".title")) showsInfo = false;
@@ -421,11 +609,23 @@
   }}
   oncancel={(event) => {
     event.preventDefault();
-    requestClose();
+    requestClose(true);
+  }}
+  onclose={() => {
+    if (!closing) {
+      dialog?.showModal();
+      requestClose(true);
+    }
   }}
 >
   <header>
-    <button type="button" class="nav close" aria-label="Close" title="Close" onclick={requestClose}>
+    <button
+      type="button"
+      class="nav close"
+      aria-label="Close"
+      title="Close"
+      onclick={() => requestClose(false)}
+    >
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
     </button>
     <h1>Feedback</h1>
@@ -491,66 +691,232 @@
   </header>
 
   <div class="body">
-    <div
-      class="pane"
-      role="group"
-      aria-label="Screenshot"
-      bind:this={pane}
-      onwheel={wheel}
-      onscroll={sharpen}
-      onpointerdown={pointer}
-      onpointermove={pointer}
-      onpointerup={pointer}
-      onpointercancel={pointer}
-    >
-      <!-- A screenshot has no keyboard equivalent for pointing at a pixel. The chain buttons reach every node from the keyboard. -->
-      <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
+    <div class="stage">
       <div
-        class="canvas"
-        role="img"
-        aria-label="Screenshot. Click a component to give it feedback."
-        style="width:{capture.size.width * scale}px;height:{capture.size.height * scale}px"
-        onclick={(event) => act(() => session.pick(pointAt(event)))}
-        onmousemove={(event) => (hover = hitTest(capture, pointAt(event)))}
-        onmouseleave={() => (hover = undefined)}
+        class="pane"
+        role="group"
+        aria-label="Screenshot"
+        bind:this={pane}
+        onwheel={wheel}
+        onscroll={handlePaneScroll}
+        onpointerdown={pointer}
+        onpointermove={pointer}
+        onpointerup={pointer}
+        onpointercancel={pointer}
       >
+        <!-- A screenshot has no keyboard equivalent for pointing at a pixel. The chain buttons reach every node from the keyboard. -->
+        <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
         <div
-          class="picture"
-          {@attach (node) => {
-            node.prepend(screen.image);
+          bind:this={canvasEl}
+          class="canvas"
+          class:drawing={view.isDrawing}
+          role="img"
+          aria-label={view.isDrawing
+            ? "Screenshot. Drag to draw on the screenshot."
+            : "Screenshot. Click a component to give it feedback."}
+          style="width:{capture.size.width * scale}px;height:{capture.size.height * scale}px"
+          onclick={(event) => {
+            if (!view.isDrawing) act(() => session.pick(pointAt(event)));
           }}
+          onpointerdown={canvasPointerDown}
+          onpointermove={canvasPointerMove}
+          onpointerup={canvasPointerEnd}
+          onpointercancel={canvasPointerEnd}
+          onmouseleave={() => (hover = undefined)}
         >
-          <canvas class="sharp" hidden bind:this={sharp}></canvas>
+          <div
+            class="picture"
+            {@attach (node) => {
+              node.prepend(screen.image);
+            }}
+          >
+            <canvas class="sharp" hidden bind:this={sharp}></canvas>
+          </div>
+          {#each view.similar as id (id)}
+            <span class="box similar" style={box(capture.nodes[id]!.frame)}></span>
+          {/each}
+          {#each view.items as item (item.id)}
+            {#if item.target > 0}
+              <span
+                class="box item"
+                style="{box(capture.nodes[item.target]!.frame)};--color:{item.color}"
+              >
+                <span class="number">{item.number}</span>
+              </span>
+            {:else if item.screenNoteIndex === 0}
+              <span
+                class="box item"
+                style="{box(capture.nodes[0]!.frame)};--color:{item.color}"
+              ></span>
+            {/if}
+          {/each}
+          {#each view.references as reference (reference.number)}
+            <span
+              class="box item"
+              style="{box(capture.nodes[reference.target]!.frame)};--color:{reference.color}"
+            >
+              <span class="tag">{tag(reference)}</span>
+            </span>
+          {/each}
+          {#if !view.isDrawing && hover !== undefined && hover !== view.target.id && capture.nodes[hover]!.kind !== "screen"}
+            <span class="box hover" style={box(capture.nodes[hover]!.frame)}></span>
+          {/if}
+          {#if view.target.kind !== "screen"}
+            <span class="box target" style={box(view.target.frame)}></span>
+          {/if}
+          {#if view.referenceTarget}
+            <span class="box reference" style={box(view.referenceTarget.frame)}></span>
+          {/if}
+          <svg
+            class="strokes"
+            viewBox="0 0 {capture.size.width} {capture.size.height}"
+            aria-hidden="true"
+          >
+            {#each view.items as item (item.id)}
+              {#if item.strokes.length}
+                <g>
+                  {#each item.strokes as stroke, index (index)}
+                    <path
+                      d={strokeSVGPath(stroke)}
+                      stroke="white"
+                      stroke-opacity={strokeCasingAlpha}
+                      stroke-width={strokeCasingWidth}
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    />
+                  {/each}
+                  {#each item.strokes as stroke, index (index)}
+                    <path
+                      d={strokeSVGPath(stroke)}
+                      stroke={item.color}
+                      stroke-width={strokeWidth}
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    />
+                  {/each}
+                </g>
+              {/if}
+            {/each}
+            {#if !view.editing && view.strokes.length}
+              <g>
+                {#each view.strokes as stroke, index (index)}
+                  <path
+                    d={strokeSVGPath(stroke)}
+                    stroke="white"
+                    stroke-opacity={strokeCasingAlpha}
+                    stroke-width={strokeCasingWidth}
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                {/each}
+                {#each view.strokes as stroke, index (index)}
+                  <path
+                    d={strokeSVGPath(stroke)}
+                    stroke={view.activeColor}
+                    stroke-width={strokeWidth}
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                {/each}
+              </g>
+            {/if}
+            <g>
+              <path
+                bind:this={liveCasing}
+                d=""
+                stroke="white"
+                stroke-opacity={strokeCasingAlpha}
+                stroke-width={strokeCasingWidth}
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+              <path
+                bind:this={liveInk}
+                d=""
+                stroke={view.activeColor}
+                stroke-width={strokeWidth}
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </g>
+          </svg>
+          {#each view.items as item (item.id)}
+            {#if item.pureDrawing && item.badgeCenter}
+              {#if view.mode === "select" && !view.isReferencing}
+                <button
+                  type="button"
+                  class="drawing-badge"
+                  class:active={item.id === view.editing?.id}
+                  style="left:{item.badgeCenter.x * scale}px;top:{item.badgeCenter.y * scale}px;--color:{item.color}"
+                  aria-label="Edit item {item.number}, drawing"
+                  onmousedown={(event) => event.preventDefault()}
+                  onclick={(event) => {
+                    event.stopPropagation();
+                    act(() => session.editItem(item.id));
+                  }}
+                >
+                  <span>{item.number}</span>
+                </button>
+              {:else}
+                <span
+                  class="drawing-badge inert"
+                  class:active={item.id === view.editing?.id}
+                  style="left:{item.badgeCenter.x * scale}px;top:{item.badgeCenter.y * scale}px;--color:{item.color}"
+                  aria-hidden="true"
+                >
+                  <span>{item.number}</span>
+                </span>
+              {/if}
+            {:else if item.screenNoteIndex >= 0}
+              {#if view.mode === "select" && !view.isReferencing}
+                <button
+                  type="button"
+                  class="drawing-badge"
+                  class:active={item.id === view.editing?.id}
+                  style="left:{1 + item.screenNoteIndex * 22}px;top:1px;--color:{item.color}"
+                  aria-label="Edit item {item.number}, {item.title}"
+                  onmousedown={(event) => event.preventDefault()}
+                  onclick={(event) => {
+                    event.stopPropagation();
+                    act(() => session.editItem(item.id));
+                  }}
+                >
+                  <span>{item.number}</span>
+                </button>
+              {:else}
+                <span
+                  class="drawing-badge inert"
+                  class:active={item.id === view.editing?.id}
+                  style="left:{1 + item.screenNoteIndex * 22}px;top:1px;--color:{item.color}"
+                  aria-hidden="true"
+                >
+                  <span>{item.number}</span>
+                </span>
+              {/if}
+            {/if}
+          {/each}
         </div>
-        {#each view.similar as id (id)}
-          <span class="box similar" style={box(capture.nodes[id]!.frame)}></span>
-        {/each}
-        {#each view.items as item (item.id)}
-          <span
-            class="box item"
-            style="{box(capture.nodes[item.target]!.frame)};--color:{item.color}"
-          >
-            <span class="number">{item.number}</span>
-          </span>
-        {/each}
-        {#each view.references as reference (reference.number)}
-          <span
-            class="box item"
-            style="{box(capture.nodes[reference.target]!.frame)};--color:{reference.color}"
-          >
-            <span class="tag">{tag(reference)}</span>
-          </span>
-        {/each}
-        {#if hover !== undefined && hover !== view.target.id && capture.nodes[hover]!.kind !== "screen"}
-          <span class="box hover" style={box(capture.nodes[hover]!.frame)}></span>
-        {/if}
-        {#if view.target.kind !== "screen"}
-          <span class="box target" style={box(view.target.frame)}></span>
-        {/if}
-        {#if view.referenceTarget}
-          <span class="box reference" style={box(view.referenceTarget.frame)}></span>
-        {/if}
       </div>
+      {#if view.strokes.length}
+        <button
+          type="button"
+          class="undo"
+          aria-label="Undo stroke"
+          title="Undo stroke"
+          onmousedown={(event) => event.preventDefault()}
+          onclick={() =>
+            act(() => {
+              if (session.undoStroke()) {
+                lastEdit = { kind: "stroke", itemId: session.editing?.id };
+              }
+            })}
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M9 14L4 9l5-5" />
+            <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />
+          </svg>
+        </button>
+      {/if}
     </div>
 
     <section class="panel" aria-label="Selection">
@@ -576,6 +942,19 @@
               aria-controls="target-info"
               onclick={() => (showsInfo = !showsInfo)}>{title(view.target)}</button
             >
+            <button
+              type="button"
+              class="deselect"
+              aria-label="Deselect component"
+              title="Deselect component"
+              onmousedown={(event) => event.preventDefault()}
+              onclick={() => {
+                showsInfo = false;
+                act(() => session.select(0));
+              }}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 8l8 8M16 8l-8 8" /></svg>
+            </button>
             {#if showsInfo}
               <div class="info" id="target-info" role="tooltip">
                 {#if view.source || view.similar.length}
@@ -607,7 +986,11 @@
           </span>
         </div>
       {:else}
-        <p class="hint">Click the screenshot to pick a component.</p>
+        <p class="hint">
+          {view.mode === "draw"
+            ? "Draw on the screenshot, or type @ to reference an element."
+            : "Click the screenshot to pick a component."}
+        </p>
       {/if}
       {#if view.isReferencing}
         <div class="picker">
@@ -638,7 +1021,7 @@
             >
           {:else}
             <span class="picked"
-              >@ Click an element{view.items.length ? " or an item" : ""} to reference it</span
+              >@ Click an element{view.items.some((item) => item.target > 0) ? " or an item" : ""} to reference it</span
             >
           {/if}
         </div>
@@ -657,23 +1040,49 @@
             bind:this={field}
             rows="1"
             aria-label="Feedback text"
-            placeholder="Feedback on {view.target.name}…"
+            placeholder={view.target.id === 0 && view.strokes.length
+              ? "Describe the drawing…"
+              : `Feedback on ${view.target.name}…`}
             value={view.text}
-            oninput={(event) => act(() => (session.text = event.currentTarget.value))}
+            oninput={(event) => {
+              lastEdit = { kind: "text" };
+              act(() => (session.text = event.currentTarget.value));
+            }}
             onkeydown={keydown}></textarea>
-          {#if view.editing || view.text}
+          {#if view.editing || view.text || view.strokes.length}
             <button
               type="button"
-              class="remove"
+              class="field-btn clear"
               aria-label={view.editing
                 ? `Remove item ${view.items.find((item) => item.id === view.editing!.id)!.number}`
                 : "Clear feedback"}
               onmousedown={(event) => event.preventDefault()}
-              onclick={() => act(() => session.discard())}
+              onclick={() => {
+                lastEdit = { kind: "text" };
+                act(() => session.discard());
+              }}
             >
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 8l8 8M16 8l-8 8" /></svg>
             </button>
           {/if}
+          <button
+            type="button"
+            class="field-btn mode"
+            class:active={view.mode === "draw"}
+            style="--color:{view.activeColor}"
+            aria-label={view.mode === "draw" ? "Switch to select mode" : "Switch to draw mode"}
+            aria-pressed={view.mode === "draw"}
+            title={view.mode === "draw" ? "Drawing (Esc to select)" : "Draw on screenshot"}
+            onmousedown={(event) => event.preventDefault()}
+            onclick={() =>
+              act(() => {
+                session.mode = session.mode === "draw" ? "select" : "draw";
+              })}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
+            </svg>
+          </button>
         </div>
         <button
           type="button"
@@ -710,7 +1119,8 @@
                     type="button"
                     class="row"
                     class:current={item.id === view.editing?.id}
-                    class:referenced={item.target === view.referenceTarget?.id}
+                    class:referenced={item.target > 0 && item.target === view.referenceTarget?.id}
+                    disabled={view.isReferencing && item.target === 0}
                     aria-label={view.isReferencing
                       ? `Reference item ${item.number}, ${item.title}`
                       : `Edit item ${item.number}, ${item.title}`}
@@ -719,12 +1129,19 @@
                       act(() =>
                         view.isReferencing
                           ? session.pickReference(item.target)
-                          : session.select(item.target),
+                          : session.editItem(item.id),
                       )}
                   >
                     <span class="number static" style="--color:{item.color}">{item.number}</span>
                     <span class="summary">
-                      <strong>{item.title}</strong>
+                      <strong>
+                        {item.title}
+                        {#if item.strokes.length}
+                          <svg class="pen-glyph" viewBox="0 0 24 24" aria-hidden="true">
+                            <path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
+                          </svg>
+                        {/if}
+                      </strong>
                       <span>{item.text}</span>
                     </span>
                   </button>
@@ -828,7 +1245,7 @@
             ? `Closing discards ${count(session.unshared.length)} you haven't shared.`
             : "Closing discards the feedback you're typing."}
         </p>
-        <button type="button" class="danger" onclick={() => engine.close()}>Discard</button>
+        <button type="button" class="danger" onclick={closeEditor}>Discard</button>
         <button type="button" class="quiet" onclick={() => (confirmsClose = false)}
           >Keep Editing</button
         >
@@ -950,7 +1367,7 @@
     height: 30px;
   }
 
-  svg {
+  svg:where(:not(.strokes)) {
     width: 18px;
     height: 18px;
     fill: none;
@@ -1025,6 +1442,15 @@
     min-height: 0;
   }
 
+  .stage {
+    position: relative;
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+  }
+
   .pane {
     flex: 1;
     min-height: 0;
@@ -1038,6 +1464,85 @@
     position: relative;
     margin: 0 auto;
     cursor: crosshair;
+  }
+
+  .canvas.drawing {
+    touch-action: none;
+    cursor:
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='6' fill='none' stroke='white' stroke-width='2.5'/%3E%3Ccircle cx='8' cy='8' r='6' fill='none' stroke='%23141414' stroke-width='1.2'/%3E%3Ccircle cx='8' cy='8' r='1.2' fill='%23141414'/%3E%3C/svg%3E")
+        8 8,
+      crosshair;
+  }
+
+  .strokes {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    border-radius: 10px;
+    fill: none;
+    pointer-events: none;
+  }
+
+  .drawing-badge {
+    position: absolute;
+    z-index: 2;
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    border: 0;
+    padding: 0;
+    background: none;
+    translate: -50% -50%;
+  }
+
+  .drawing-badge.inert {
+    pointer-events: none;
+  }
+
+  .drawing-badge span {
+    display: grid;
+    place-items: center;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 4px;
+    box-sizing: border-box;
+    border: 1.5px solid white;
+    border-radius: 9px;
+    background: var(--color);
+    color: white;
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1;
+  }
+
+  .drawing-badge.active span {
+    box-shadow: 0 0 0 2px #ffd60a;
+  }
+
+  .undo {
+    position: absolute;
+    right: 16px;
+    bottom: 16px;
+    z-index: 3;
+    display: grid;
+    place-items: center;
+    width: 38px;
+    height: 38px;
+    border: 1px solid rgb(255 255 255 / 0.16);
+    border-radius: 50%;
+    padding: 0;
+    background: rgb(28 28 30 / 0.9);
+    color: white;
+    box-shadow: 0 6px 20px rgb(0 0 0 / 0.45);
+    backdrop-filter: blur(8px);
+  }
+
+  .undo:hover {
+    background: rgb(44 44 46 / 0.96);
   }
 
   /* The picture is clipped, not the boxes over it, so a number badge on a box at the edge stays whole. */
@@ -1096,6 +1601,7 @@
   .tag {
     position: absolute;
     top: -7px;
+    z-index: 2;
     display: grid;
     place-items: center;
     min-width: 16px;
@@ -1168,7 +1674,32 @@
   .title {
     position: relative;
     display: flex;
+    align-items: center;
+    gap: 6px;
     min-width: 0;
+  }
+
+  .deselect {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    border: 0;
+    border-radius: 50%;
+    padding: 0;
+    background: rgb(255 255 255 / 0.14);
+    color: #aeaeb2;
+  }
+
+  .deselect:hover {
+    background: rgb(255 255 255 / 0.24);
+    color: #fff;
+  }
+
+  .deselect svg {
+    width: 13px;
+    height: 13px;
   }
 
   .selected {
@@ -1269,27 +1800,81 @@
   .field {
     position: relative;
     display: flex;
+    align-items: flex-end;
+    gap: 4px;
     flex: 1;
     min-width: 0;
+    min-height: 38px;
+    border-radius: 18px;
+    padding: 5px 6px 5px 12px;
+    box-sizing: border-box;
+    background: #2e2e30;
+  }
+
+  .field:has(textarea:focus-visible) {
+    outline: 2px solid #0a84ff;
+    outline-offset: 1px;
   }
 
   textarea {
     flex: 1;
-    min-height: 38px;
+    min-width: 0;
+    min-height: 28px;
     max-height: 60dvh;
     border: 0;
-    border-radius: 18px;
-    padding: 8px 36px 8px 12px;
+    padding: 4px 0;
     box-sizing: border-box;
-    background: #2e2e30;
+    background: none;
     field-sizing: content;
     resize: none;
+    outline: none;
   }
 
-  textarea:focus-visible,
   button:focus-visible {
     outline: 2px solid #0a84ff;
     outline-offset: 1px;
+  }
+
+  .field-btn {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    border: 0;
+    border-radius: 50%;
+    padding: 0;
+    background: transparent;
+    color: #aeaeb2;
+  }
+
+  .field-btn:hover {
+    background: rgb(255 255 255 / 0.16);
+    color: #fff;
+  }
+
+  .field-btn.clear {
+    background: rgb(255 255 255 / 0.14);
+    color: #d1d1d6;
+  }
+
+  .field-btn.clear:hover {
+    background: rgb(255 255 255 / 0.24);
+    color: #fff;
+  }
+
+  .field-btn.mode.active {
+    background: var(--color);
+    color: white;
+  }
+
+  .field-btn.mode.active:hover {
+    filter: brightness(1.08);
+  }
+
+  .field-btn svg {
+    width: 15px;
+    height: 15px;
   }
 
   .send {
@@ -1367,11 +1952,6 @@
     height: 14px;
   }
 
-  .field .remove {
-    right: 6px;
-    bottom: 6px;
-  }
-
   ol li {
     position: relative;
   }
@@ -1419,8 +1999,17 @@
   }
 
   .summary strong {
+    display: flex;
+    align-items: center;
+    gap: 5px;
     font-size: 13px;
     color: #aeaeb2;
+  }
+
+  .pen-glyph {
+    flex: none;
+    width: 12px;
+    height: 12px;
   }
 
   .summary span {

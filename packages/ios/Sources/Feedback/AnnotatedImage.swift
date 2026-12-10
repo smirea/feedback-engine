@@ -97,12 +97,13 @@ enum CardLayout {
         return (start, end - start)
     }
 
-    /// `targets` and `references` are frames in the capture; the layout's frames are in the image.
+    /// `targets`, `references`, and `extents` are frames in the capture; the layout's frames are in the image.
+    /// `extents` only feed the bottom cut and never act as connector obstacles.
     static func place(
-        targets: [CGRect], heights: [CGFloat], screen: CGSize, environmentHeight: CGFloat, viewport: CGFloat, references: [CGRect] = []
+        targets: [CGRect], heights: [CGFloat], screen: CGSize, environmentHeight: CGFloat, viewport: CGFloat, references: [CGRect] = [], extents: [CGRect] = []
     ) -> Layout {
         let build = { (columns: Columns) in
-            arrange(columns, targets: targets, heights: heights, screen: screen, environmentHeight: environmentHeight, viewport: viewport, references: references)
+            arrange(columns, targets: targets, heights: heights, screen: screen, environmentHeight: environmentHeight, viewport: viewport, references: references, extents: extents)
         }
         let both = build(.both)
         let single = [build(.left), build(.right)]
@@ -130,7 +131,7 @@ enum CardLayout {
     }
 
     private static func arrange(
-        _ columns: Columns, targets: [CGRect], heights: [CGFloat], screen: CGSize, environmentHeight: CGFloat, viewport: CGFloat, references: [CGRect]
+        _ columns: Columns, targets: [CGRect], heights: [CGFloat], screen: CGSize, environmentHeight: CGFloat, viewport: CGFloat, references: [CGRect], extents: [CGRect]
     ) -> Arrangement {
         var shot = CGRect(x: columns == .right ? margin : margin + column + gutter, y: margin, width: screen.width, height: screen.height)
         let rightX = shot.maxX + gutter
@@ -164,7 +165,7 @@ enum CardLayout {
             if best.card.isLeft { nextLeft = best.card.origin.y + heights[index] + spacing } else { nextRight = best.card.origin.y + heights[index] + spacing }
         }
 
-        let bottoms = (targets + references).map(\.maxY) + cards.indices.map { cards[$0].origin.y + heights[$0] - shot.minY }
+        let bottoms = (targets + references + extents).map(\.maxY) + cards.indices.map { cards[$0].origin.y + heights[$0] - shot.minY }
         let lowest = max(0, bottoms.max() ?? 0)
         shot.size.height = min(screen.height, max(viewport, lowest + viewport / 2))
         let layout = Layout(
@@ -270,6 +271,7 @@ enum AnnotatedImage {
     static func render(_ capture: Capture, _ annotations: Annotations) -> UIImage {
         let environment = environmentText(capture, annotations)
         let environmentHeight = measure(environment, width: column)
+        var screenNotes = 0
         let cards = annotations.items.map { item in
             let node = capture.nodes[item.target]
             let text = NSMutableAttributedString()
@@ -293,21 +295,54 @@ enum AnnotatedImage {
             }
             let body = max(measure(text, width: textWidth), badge) + padding * 2
             let footerHeight = measure(footer, width: column - padding * 2) + footerPadding * 2
-            let color = Palette.uiColor(annotations.colorIndex(of: item.target))
+            let color = Palette.uiColor(item.number - 1)
+            let bounds = Strokes.bounds(of: item.strokes)
+            let pureDrawing = item.target == 0 && !item.strokes.isEmpty
+            let screenNoteIndex: Int
+            if item.target == 0 && !pureDrawing {
+                screenNoteIndex = screenNotes
+                screenNotes += 1
+            } else {
+                screenNoteIndex = -1
+            }
             return (
-                number: annotations.number(of: item.target), color: color, text: text, footer: footer,
-                body: body, height: body + footerHeight, target: item.target
+                number: item.number, color: color, text: text, footer: footer,
+                body: body, height: body + footerHeight, target: item.target,
+                strokes: item.strokes, bounds: bounds, pureDrawing: pureDrawing, screenNoteIndex: screenNoteIndex
             )
         }
+        var markedFrames: [CGRect] = []
+        for card in cards {
+            if !card.pureDrawing { markedFrames.append(capture.nodes[card.target].frame) }
+            if let bounds = card.bounds { markedFrames.append(bounds) }
+        }
+        for reference in annotations.used {
+            markedFrames.append(capture.nodes[reference.target].frame)
+        }
         let columns = CardLayout.crop(
-            marked: (cards.map(\.target) + annotations.used.map(\.target)).map { capture.nodes[$0].frame },
+            marked: markedFrames,
             nodes: capture.nodes.dropFirst().map(\.frame), screen: capture.screen, viewport: capture.visible.height
         )
-        func cropped(_ target: Int) -> CGRect { capture.nodes[target].frame.offsetBy(dx: -columns.x, dy: 0) }
+        func croppedFrame(_ rect: CGRect) -> CGRect { rect.offsetBy(dx: -columns.x, dy: 0) }
+        func cropped(_ target: Int) -> CGRect { croppedFrame(capture.nodes[target].frame) }
+        let croppedScreen = CGRect(x: 0, y: 0, width: columns.width, height: capture.screen.height)
+        func shiftedStrokes(_ strokes: [Stroke]) -> [Stroke] {
+            strokes.map { stroke in stroke.map { StrokePoint(x: $0.x - columns.x, y: $0.y) } }
+        }
+        let anchors = cards.map { card in
+            if card.pureDrawing {
+                return Strokes.badgeRect(of: shiftedStrokes(card.strokes), within: croppedScreen, badgeSize: badge)!
+            }
+            if card.screenNoteIndex > 0 {
+                return Strokes.screenNoteBadgeRect(index: card.screenNoteIndex, within: croppedScreen, badgeSize: badge)
+            }
+            return cropped(card.target)
+        }
+        let extents = cards.compactMap { $0.bounds.map(croppedFrame) }
         let layout = CardLayout.place(
-            targets: cards.map { cropped($0.target) }, heights: cards.map(\.height),
+            targets: anchors, heights: cards.map(\.height),
             screen: CGSize(width: columns.width, height: capture.screen.height), environmentHeight: environmentHeight,
-            viewport: capture.visible.height, references: annotations.used.map { cropped($0.target) }
+            viewport: capture.visible.height, references: annotations.used.map { cropped($0.target) }, extents: extents
         )
         let shot = layout.shot
         let size = layout.size
@@ -327,14 +362,36 @@ enum AnnotatedImage {
             frame.lineWidth = 1
             frame.stroke()
 
-            for (card, placement) in zip(cards, layout.cards) {
-                let target = cropped(card.target).offsetBy(dx: shot.minX, dy: shot.minY)
+            let flagged = Set(annotations.items.filter { $0.target > 0 }.map(\.target))
+            for (card, anchor) in zip(cards, anchors) where !card.pureDrawing && card.screenNoteIndex <= 0 {
+                let target = anchor.offsetBy(dx: shot.minX, dy: shot.minY)
                 let box = UIBezierPath(roundedRect: target.insetBy(dx: -1, dy: -1), cornerRadius: 4)
                 box.lineWidth = stroke
                 box.setLineDash([6, 4], count: 2, phase: 0)
                 card.color.withAlphaComponent(0.9).setStroke()
                 box.stroke()
+            }
+            for reference in annotations.used where !flagged.contains(reference.target) {
+                let color = Palette.uiColor(annotations.colorIndex(of: reference.target))
+                let target = cropped(reference.target).offsetBy(dx: shot.minX, dy: shot.minY)
+                let box = UIBezierPath(roundedRect: target.insetBy(dx: -1, dy: -1), cornerRadius: 4)
+                box.lineWidth = stroke
+                box.setLineDash([6, 4], count: 2, phase: 0)
+                color.withAlphaComponent(0.9).setStroke()
+                box.stroke()
+            }
 
+            // Draw freehand strokes above dashed boxes and below badges, clipped to the screenshot.
+            context.cgContext.saveGState()
+            frame.addClip()
+            let strokeOffset = CGPoint(x: shot.minX - columns.x, y: shot.minY)
+            for card in cards where !card.strokes.isEmpty {
+                drawStrokes(card.strokes, offset: strokeOffset, color: card.color, in: context.cgContext)
+            }
+            context.cgContext.restoreGState()
+
+            for ((card, anchor), placement) in zip(zip(cards, anchors), layout.cards) {
+                let target = anchor.offsetBy(dx: shot.minX, dy: shot.minY)
                 let curve = CardLayout.connector(placement, to: target)
                 let end = curve.end
                 let line = UIBezierPath()
@@ -343,30 +400,26 @@ enum AnnotatedImage {
                 line.lineWidth = stroke
                 card.color.withAlphaComponent(0.6).setStroke()
                 line.stroke()
-                drawDot(end, color: card.color)
 
-                let corner = CGPoint(
-                    x: min(max(target.minX, shot.minX + badge / 2 + 2), shot.maxX - badge / 2 - 2),
-                    y: min(max(target.minY, shot.minY + badge / 2 + 2), shot.maxY - badge / 2 - 2)
-                )
+                let badgeAnchored = card.pureDrawing || card.screenNoteIndex > 0
+                if !badgeAnchored { drawDot(end, color: card.color) }
+                let corner = badgeAnchored
+                    ? CGPoint(x: target.midX, y: target.midY)
+                    : CGPoint(
+                        x: min(max(target.minX, shot.minX + badge / 2 + 2), shot.maxX - badge / 2 - 2),
+                        y: min(max(target.minY, shot.minY + badge / 2 + 2), shot.maxY - badge / 2 - 2)
+                    )
                 drawBadge(card.number, color: card.color, center: corner)
+                if badgeAnchored { drawDot(end, color: card.color) }
             }
 
-            let flagged = Set(annotations.items.map(\.target))
             for reference in annotations.used {
                 let color = Palette.uiColor(annotations.colorIndex(of: reference.target))
                 let target = cropped(reference.target).offsetBy(dx: shot.minX, dy: shot.minY)
-                if !flagged.contains(reference.target) {
-                    let box = UIBezierPath(roundedRect: target.insetBy(dx: -1, dy: -1), cornerRadius: 4)
-                    box.lineWidth = stroke
-                    box.setLineDash([6, 4], count: 2, phase: 0)
-                    color.withAlphaComponent(0.9).setStroke()
-                    box.stroke()
-                }
                 drawTag(reference.tag, color: color, corner: CGPoint(x: target.maxX, y: target.minY), within: shot)
             }
 
-            for (card, placement) in zip(cards, layout.cards) {
+            for ((card, anchor), placement) in zip(zip(cards, anchors), layout.cards) {
                 let rect = CGRect(origin: placement.origin, size: CGSize(width: column, height: card.height))
                 let background = UIBezierPath(roundedRect: rect, cornerRadius: 10)
                 let border = tint(card.color)
@@ -389,12 +442,33 @@ enum AnnotatedImage {
                     with: CGRect(x: rect.minX + padding, y: rect.minY + card.body + footerPadding, width: column - padding * 2, height: card.height - card.body - footerPadding * 2),
                     options: [.usesLineFragmentOrigin], context: nil
                 )
-                drawDot(CardLayout.connector(placement, to: cropped(card.target).offsetBy(dx: shot.minX, dy: shot.minY)).start, color: card.color)
+                drawDot(CardLayout.connector(placement, to: anchor.offsetBy(dx: shot.minX, dy: shot.minY)).start, color: card.color)
             }
 
             environment.draw(with: CGRect(origin: layout.environment, size: CGSize(width: column, height: environmentHeight)), options: [.usesLineFragmentOrigin], context: nil)
             drawWatermark(layout.watermark)
         }
+    }
+
+    private static func drawStrokes(_ strokes: [Stroke], offset: CGPoint, color: UIColor, in context: CGContext) {
+        let paths = strokes.compactMap { Strokes.cgPath($0, offset: offset) }
+        guard !paths.isEmpty else { return }
+        context.saveGState()
+        context.setLineCap(.round)
+        context.setLineJoin(.round)
+        context.setLineWidth(Strokes.casingWidth)
+        context.setStrokeColor(UIColor.white.withAlphaComponent(Strokes.casingAlpha).cgColor)
+        for path in paths {
+            context.addPath(path)
+            context.strokePath()
+        }
+        context.setLineWidth(Strokes.width)
+        context.setStrokeColor(color.cgColor)
+        for path in paths {
+            context.addPath(path)
+            context.strokePath()
+        }
+        context.restoreGState()
     }
 
     /// GitHub's mark and the repository, faint, against the strip's left or right edge.
@@ -447,7 +521,7 @@ enum AnnotatedImage {
                 .font: UIFont.systemFont(ofSize: 12.5), .foregroundColor: primary, .paragraphStyle: entry,
             ]))
         }
-        let flagged = Set(annotations.items.map(\.target))
+        let flagged = Set(annotations.items.filter { $0.target > 0 }.map(\.target))
         let unflagged = annotations.used.filter { !flagged.contains($0.target) }
         if !unflagged.isEmpty {
             let header = NSMutableParagraphStyle()

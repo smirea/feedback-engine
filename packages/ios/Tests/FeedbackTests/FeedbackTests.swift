@@ -285,20 +285,89 @@ private func rowScene() -> RawScene {
 
 @MainActor @Test func discardingInTheFieldRemovesTheItemBeingEditedWithItsUnsavedChangesOrElseClearsTheDraft() {
     let session = Session(capture: capture(rowScene()))
-    session.pick(at: CGPoint(x: 50, y: 300))
+    session.pick(at: CGPoint(x: 50, y: 220))
     session.text = "Too empty"
     session.submit()
+    session.pick(at: CGPoint(x: 50, y: 220))
     session.text = "Far too empty"
     session.discard()
     #expect(session.items.isEmpty)
+    session.pick(at: CGPoint(x: 50, y: 220))
     session.text = "Empty"
     session.submit()
+    session.pick(at: CGPoint(x: 50, y: 220))
     #expect(session.text == "Empty")
     session.pick(at: CGPoint(x: 350, y: 220))
     session.text = "Wrong color"
+    session.addStroke([CGPoint(x: 10, y: 10), CGPoint(x: 40, y: 10)])
     session.discard()
     #expect(session.text == "")
+    #expect(session.strokes.isEmpty)
     #expect(session.items.map(\.text) == ["Empty"])
+}
+
+@MainActor @Test func drawModeIgnoresTapsOutsideReferencingSupportsMultipleScreenDrawingsAndKeepsDraftStrokesSeparate() {
+    let session = Session(capture: capture(rowScene()))
+    session.mode = .draw
+    session.pick(at: CGPoint(x: 50, y: 220))
+    #expect(session.target.id == 0)
+
+    #expect(session.addStroke([CGPoint(x: 10, y: 10), CGPoint(x: 11, y: 11)]) == false)
+    #expect(session.addStroke([CGPoint(x: 20, y: 30), CGPoint(x: 120, y: 30)]) == true)
+    #expect(session.activeColorIndex == 0)
+    #expect(session.isTyping == true)
+    #expect(session.canSubmit == false)
+
+    session.text = "Move @"
+    session.pick(at: CGPoint(x: 350, y: 220))
+    session.insertReference()
+    session.text += "here"
+    #expect(session.canSubmit == true)
+    session.submit()
+
+    #expect(session.mode == .draw)
+    #expect(session.editing == nil)
+    #expect(session.items.map { [$0.number, $0.target, $0.strokes.count] } == [[1, 0, 1]])
+
+    session.addStroke([CGPoint(x: 20, y: 80), CGPoint(x: 80, y: 140)])
+    #expect(session.activeColorIndex == 2)
+    session.text = "And align this"
+
+    let firstID = session.items[0].id
+    session.editItem(firstID)
+    #expect(session.editing?.id == firstID)
+    #expect(session.strokes.count == 1)
+    session.addStroke([CGPoint(x: 10, y: 50), CGPoint(x: 60, y: 50)])
+    #expect(session.canSubmit == true)
+    #expect(session.undoStroke() == true)
+    #expect(session.canSubmit == false)
+    session.addStroke([CGPoint(x: 10, y: 50), CGPoint(x: 60, y: 50)])
+    session.select(0)
+    #expect(session.items[0].strokes.count == 1)
+    #expect(session.text == "And align this")
+    #expect(session.strokes.count == 1)
+    session.submit()
+    #expect(session.items.map { [$0.number, $0.target, $0.strokes.count] } == [[1, 0, 1], [3, 0, 1]])
+}
+
+@MainActor @Test func multipleTextOnlyScreenNotesGetDistinctNumbersAndEditIndependentlyByID() {
+    let session = Session(capture: capture(rowScene()))
+    session.text = "Overall contrast is low"
+    session.submit()
+    #expect(session.editing == nil)
+    session.text = "Header spacing feels tight"
+    session.submit()
+    #expect(session.items.map { "\($0.number):\($0.target):\($0.text)" } == [
+        "1:0:Overall contrast is low",
+        "2:0:Header spacing feels tight",
+    ])
+    session.editItem(session.items[0].id)
+    session.text = "Overall contrast is much too low"
+    session.submit()
+    #expect(session.items.map { "\($0.number):\($0.target):\($0.text)" } == [
+        "1:0:Overall contrast is much too low",
+        "2:0:Header spacing feels tight",
+    ])
 }
 
 @MainActor @Test func aNewItemHoldsItsNumberBeforeTheNodesItReferencesAndAnEditReferencesAfterTheLastNumber() throws {
@@ -806,6 +875,7 @@ private struct Fixture: Decodable {
         let on: Int?
         let reference: Int?
         let reserve: Bool?
+        let strokes: [[[CGFloat]]]?
     }
 
     struct Cards: Decodable {
@@ -816,6 +886,12 @@ private struct Fixture: Decodable {
         let environmentHeight: CGFloat
         let viewport: CGFloat
         let references: [Rect]
+        let extents: [Rect]?
+    }
+
+    struct StrokeCase: Decodable {
+        let name: String
+        let points: [[CGFloat]]
     }
 
     struct Crop: Decodable {
@@ -866,6 +942,7 @@ private struct Fixture: Decodable {
     let similar: [Int]
     let segments: String
     let cards: [Cards]
+    let strokes: [StrokeCase]
     let crops: [Crop]
     let expected: Expected
 }
@@ -904,7 +981,8 @@ private struct Fixture: Decodable {
     var annotations = Annotations()
     for step in fixture.annotate {
         if let text = step.submit, let target = step.on {
-            annotations.submit(text, on: target)
+            let strokes = (step.strokes ?? []).map { stroke in stroke.map { StrokePoint(x: $0[0], y: $0[1]) } }
+            annotations.submit(text, on: target, strokes: strokes)
         } else if step.reserve == true {
             annotations.reserve()
         } else if let node = step.reference {
@@ -925,7 +1003,8 @@ private struct Fixture: Decodable {
     for (cards, wanted) in zip(fixture.cards, fixture.expected.cards) {
         let layout = CardLayout.place(
             targets: cards.targets.map(\.cgRect), heights: cards.heights, screen: CGSize(width: cards.screen.width, height: cards.screen.height),
-            environmentHeight: cards.environmentHeight, viewport: cards.viewport, references: cards.references.map(\.cgRect)
+            environmentHeight: cards.environmentHeight, viewport: cards.viewport, references: cards.references.map(\.cgRect),
+            extents: (cards.extents ?? []).map(\.cgRect)
         )
         #expect(layout.shot == wanted.shot.cgRect, "\(cards.name)")
         #expect(layout.cards == wanted.cards.map { .init(isLeft: $0.isLeft, origin: CGPoint(x: $0.origin.x, y: $0.origin.y)) }, "\(cards.name)")
@@ -934,6 +1013,23 @@ private struct Fixture: Decodable {
         #expect(layout.watermark == .init(isLeft: watermark.isLeft, origin: CGPoint(x: watermark.origin.x, y: watermark.origin.y)), "\(cards.name)")
         #expect(layout.size == CGSize(width: wanted.size.width, height: wanted.size.height), "\(cards.name)")
     }
+
+    let strokeResults: [NSDictionary] = fixture.strokes.map { strokeCase in
+        let simplified = Strokes.simplify(strokeCase.points.map { StrokePoint(x: $0[0], y: $0[1]) })
+        let path = Strokes.path(simplified)
+        let segments: [NSArray] = (path?.segments ?? []).map { segment in
+            switch segment {
+            case .line(let to): return ["L", Double(to.x), Double(to.y)]
+            case .quad(let control, let to): return ["Q", Double(control.x), Double(control.y), Double(to.x), Double(to.y)]
+            }
+        }
+        return [
+            "simplified": simplified.map { [Double($0.x), Double($0.y)] },
+            "formatted": Strokes.format(simplified),
+            "segments": segments,
+        ]
+    }
+    #expect(strokeResults as NSArray == expected["strokes"] as? NSArray)
 
     #expect(fixture.crops.count == fixture.expected.crops.count)
     for (crop, wanted) in zip(fixture.crops, fixture.expected.crops) {
