@@ -1,5 +1,11 @@
 # @stefan.inc/feedback-engine
 
+## 1.16.0
+
+### Minor Changes
+
+- c8e9047: Add freehand drawing mode to the feedback editor, toggled from the pen button on the right of the feedback input. Drawings work standalone or combined with selected components and `@` references, support stroke undo, and appear in both `feedback.png` and `feedback.json`. In `@stefan.inc/feedback-engine/core`, `FeedbackItem` now carries `number` and `strokes`, and Screen-level items each take their own slot.
+
 ## 1.15.1
 
 ### Patch Changes
