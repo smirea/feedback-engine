@@ -11,7 +11,7 @@ bun install
 bun run dev
 ```
 
-The dev server listens on `UI_PORT` from the root `.env`, 6180 in the main checkout, and answers at http://feedback-engine.localhost when localias maps that host. An agent worktree gets its own port in `.env.local`.
+The dev server listens on `UI_PORT` from the root `.env`, 6180 in the main checkout, and answers at https://feedback-engine.localhost when `mpm` maps that alias. An agent worktree gets its own port in `.env.local`.
 
 Alt+Meta+click anything, which is Option+Command+click on a Mac, to open the editor on it. On a phone, **Settings › Send Feedback** starts a 5 second countdown: open the screen you mean before it ends.
 

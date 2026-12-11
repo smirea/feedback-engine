@@ -265,11 +265,10 @@ Webhooks post the image and the report to an app's own server from the Share men
 
 ### A name instead of a port
 
-`.env` also names `feedback-engine.localhost` as the Svelte example's host. [localias](https://github.com/peterldowns/localias) gives a dev server such a name. It serves the name over HTTPS and forwards it to a port. It is optional.
+`.env` also names `feedback-engine.localhost` as the Svelte example's host. [mac-project-manager](https://github.com/smirea/mac-project-manager) (`mpm`) gives a dev server such a name over HTTPS and forwards it to a port. It is optional.
 
 ```sh
-localias set feedback-engine.localhost 6180
-localias start
+mpm alias set feedback-engine 6180
 ```
 
 `bun run dev` then also answers at `https://feedback-engine.localhost`. The React example has no name, so open it at its port.
