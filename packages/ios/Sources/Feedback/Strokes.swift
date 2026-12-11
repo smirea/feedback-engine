@@ -171,6 +171,99 @@ enum Strokes {
         return CGRect(x: center.x - badgeSize / 2, y: center.y - badgeSize / 2, width: badgeSize, height: badgeSize)
     }
 
+    /// Closest point on segment `(a, b)` to `point`.
+    static func nearestOnSegment(_ point: CGPoint, from a: StrokePoint, to b: StrokePoint) -> CGPoint {
+        let dx = b.x - a.x
+        let dy = b.y - a.y
+        let lengthSq = dx * dx + dy * dy
+        if lengthSq == 0 { return a.cgPoint }
+        let t = min(max(((point.x - a.x) * dx + (point.y - a.y) * dy) / lengthSq, 0), 1)
+        return CGPoint(x: a.x + t * dx, y: a.y + t * dy)
+    }
+
+    /// Closest point anywhere along `strokes` to `point`, or `nil` when empty.
+    static func nearestPoint(on strokes: [Stroke], to point: CGPoint) -> CGPoint? {
+        var best: CGPoint?
+        var bestDistSq = CGFloat.infinity
+        for stroke in strokes {
+            if stroke.count == 1, let only = stroke.first {
+                let dx = only.x - point.x
+                let dy = only.y - point.y
+                let distSq = dx * dx + dy * dy
+                if distSq < bestDistSq {
+                    bestDistSq = distSq
+                    best = only.cgPoint
+                }
+                continue
+            }
+            guard stroke.count > 1 else { continue }
+            for index in 1..<stroke.count {
+                let candidate = nearestOnSegment(point, from: stroke[index - 1], to: stroke[index])
+                let dx = candidate.x - point.x
+                let dy = candidate.y - point.y
+                let distSq = dx * dx + dy * dy
+                if distSq < bestDistSq {
+                    bestDistSq = distSq
+                    best = candidate
+                }
+            }
+        }
+        return best
+    }
+
+    /// Point on `strokes` furthest toward the left (`isLeft == true`) or right, breaking ties by proximity to `preferredY` then smaller `y`.
+    static func extremePoint(on strokes: [Stroke], isLeft: Bool, preferredY: CGFloat) -> CGPoint? {
+        var best: StrokePoint?
+        for stroke in strokes {
+            for point in stroke {
+                guard let current = best else {
+                    best = point
+                    continue
+                }
+                let betterX = isLeft ? point.x < current.x : point.x > current.x
+                if betterX {
+                    best = point
+                } else if point.x == current.x {
+                    let dPoint = abs(point.y - preferredY)
+                    let dBest = abs(current.y - preferredY)
+                    if dPoint < dBest || (dPoint == dBest && point.y < current.y) { best = point }
+                }
+            }
+        }
+        return best?.cgPoint
+    }
+
+    /// Candidate points along `strokes` (all vertices plus points spaced every `step` points along long segments).
+    static func samplePoints(on strokes: [Stroke], step: CGFloat = 24) -> [CGPoint] {
+        var samples: [CGPoint] = []
+        for stroke in strokes {
+            for index in stroke.indices {
+                let curr = stroke[index]
+                samples.append(curr.cgPoint)
+                if index + 1 < stroke.count {
+                    let next = stroke[index + 1]
+                    let dist = hypot(next.x - curr.x, next.y - curr.y)
+                    if dist > step {
+                        let count = Int(floor(dist / step))
+                        for k in 1...count {
+                            let t = CGFloat(k) / CGFloat(count + 1)
+                            samples.append(CGPoint(x: curr.x + (next.x - curr.x) * t, y: curr.y + (next.y - curr.y) * t))
+                        }
+                    }
+                }
+            }
+        }
+        return samples
+    }
+
+    /// Clamps a badge center into `bounds` and returns its square badge frame.
+    static func badgeRect(at point: CGPoint, within bounds: CGRect, badgeSize: CGFloat = CardLayout.badge) -> CGRect {
+        let inset = badgeSize / 2 + 2
+        let cx = clamp(point.x, low: bounds.minX + inset, high: bounds.maxX - inset)
+        let cy = clamp(point.y, low: bounds.minY + inset, high: bounds.maxY - inset)
+        return CGRect(x: cx - badgeSize / 2, y: cy - badgeSize / 2, width: badgeSize, height: badgeSize)
+    }
+
     private static func clamp(_ value: CGFloat, low: CGFloat, high: CGFloat) -> CGFloat {
         low > high ? (low + high) / 2 : min(max(value, low), high)
     }

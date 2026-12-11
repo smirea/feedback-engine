@@ -750,6 +750,50 @@ private enum Phase {
     #expect(capture.path(from: capture.hitTest(CGPoint(x: 30, y: 1180))).map(\.title) == ["Text \"Last\"", "Option", "DetailSheet", "Sheet", "Screen"])
 }
 
+@Test func aPureDrawingAnchorsItsBadgeOnTheNearestUnobstructedPointOfItsStrokesToItsCard() {
+    let stroke = [StrokePoint(x: 240, y: 260), StrokePoint(x: 80, y: 260)]
+    let layout = CardLayout.place(
+        targets: [CGRect(x: 230, y: 250, width: 20, height: 20)],
+        heights: [60],
+        screen: CGSize(width: 600, height: 800),
+        environmentHeight: 100,
+        viewport: 800,
+        extents: [CGRect(x: 80, y: 260, width: 160, height: 0)],
+        drawings: [[stroke]]
+    )
+    #expect(layout.cards[0].isLeft == true)
+    #expect(layout.anchors[0] == CGRect(x: layout.shot.minX + 70, y: layout.shot.minY + 250, width: 20, height: 20))
+
+    let blocked = CardLayout.place(
+        targets: [CGRect(x: 230, y: 250, width: 20, height: 20)],
+        heights: [60],
+        screen: CGSize(width: 600, height: 800),
+        environmentHeight: 100,
+        viewport: 800,
+        references: [CGRect(x: 60, y: 240, width: 40, height: 40)],
+        extents: [CGRect(x: 80, y: 260, width: 160, height: 0)],
+        drawings: [[stroke]]
+    )
+    #expect(blocked.cards[0].isLeft == false)
+    #expect(blocked.anchors[0] == CGRect(x: blocked.shot.minX + 230, y: blocked.shot.minY + 250, width: 20, height: 20))
+
+    let leftBar = [StrokePoint(x: 160, y: 120), StrokePoint(x: 160, y: 420)]
+    let rightBar = [StrokePoint(x: 360, y: 120), StrokePoint(x: 360, y: 420)]
+    let pair = CardLayout.place(
+        targets: [CGRect(x: 150, y: 110, width: 20, height: 20), CGRect(x: 350, y: 110, width: 20, height: 20)],
+        heights: [60, 60],
+        screen: CGSize(width: 600, height: 800),
+        environmentHeight: 100,
+        viewport: 800,
+        extents: [CGRect(x: 160, y: 120, width: 0, height: 300), CGRect(x: 360, y: 120, width: 0, height: 300)],
+        drawings: [[leftBar], [rightBar]]
+    )
+    #expect(pair.cards[0].isLeft == true)
+    #expect(pair.cards[1].isLeft == false)
+    #expect(pair.anchors[0].minX == pair.shot.minX + 150)
+    #expect(pair.anchors[1].minX == pair.shot.minX + 350)
+}
+
 @Test func aCappedCaptureEndsBetweenRows() {
     let rows = [CGRect(x: 0, y: 100, width: 400, height: 80), CGRect(x: 0, y: 180, width: 400, height: 80), CGRect(x: 0, y: 260, width: 400, height: 80)]
     let texts = [CGRect(x: 16, y: 270, width: 100, height: 20), CGRect(x: 16, y: 300, width: 100, height: 20)]

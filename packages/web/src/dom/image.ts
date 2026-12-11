@@ -415,6 +415,9 @@ export function annotatedImage(
         : cropped(item.target),
   );
   const extents = items.flatMap((item) => (item.bounds ? [croppedFrame(item.bounds)] : []));
+  const drawings = items.map((item) =>
+    item.pureDrawing ? shiftedStrokes(item.strokes) : undefined,
+  );
   const placed = place(
     anchors,
     items.map((item) => item.height),
@@ -423,6 +426,7 @@ export function annotatedImage(
     capture.visible.height,
     annotations.used.map((reference) => cropped(reference.target)),
     extents,
+    drawings,
   );
   const { shot, size } = placed;
   const exportScale = Math.min(pixelRatio, Math.sqrt(pixelBudget / (size.width * size.height)));
@@ -445,7 +449,7 @@ export function annotatedImage(
   const inShot = (frame: Frame) => ({ ...frame, x: frame.x + shot.x, y: frame.y + shot.y });
   for (const [index, item] of items.entries()) {
     if (!item.pureDrawing && item.screenNoteIndex <= 0) {
-      dashedBox(context, inShot(anchors[index]!), item.color);
+      dashedBox(context, placed.anchors[index]!, item.color);
     }
   }
   for (const reference of annotations.used) {
@@ -470,7 +474,7 @@ export function annotatedImage(
   context.restore();
 
   for (const [index, item] of items.entries()) {
-    const anchor = inShot(anchors[index]!);
+    const anchor = placed.anchors[index]!;
     const { start, control1, control2, end } = connector(placed.cards[index]!, anchor);
     context.beginPath();
     context.moveTo(start.x, start.y);
@@ -520,7 +524,7 @@ export function annotatedImage(
       x: origin.x + padding,
       y: origin.y + item.body + footerPadding,
     });
-    dot(context, connector(placed.cards[index]!, inShot(anchors[index]!)).start, item.color);
+    dot(context, connector(placed.cards[index]!, placed.anchors[index]!).start, item.color);
   }
 
   drawText(context, environment, placed.environment);

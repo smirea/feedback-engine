@@ -28,6 +28,8 @@ enum CardLayout {
     struct Layout: Equatable {
         let shot: CGRect
         let cards: [Card]
+        /// Target frame each card connects to in image coordinates (the chosen badge rect for pure drawings).
+        let anchors: [CGRect]
         let environment: CGPoint
         /// The top-left of a column-wide strip `watermark` tall, aligned to its left or right edge.
         let watermark: Card
@@ -97,13 +99,17 @@ enum CardLayout {
         return (start, end - start)
     }
 
-    /// `targets`, `references`, and `extents` are frames in the capture; the layout's frames are in the image.
+    /// `targets`, `references`, `extents`, and `drawings` are in the capture; the layout's frames are in the image.
     /// `extents` only feed the bottom cut and never act as connector obstacles.
     static func place(
-        targets: [CGRect], heights: [CGFloat], screen: CGSize, environmentHeight: CGFloat, viewport: CGFloat, references: [CGRect] = [], extents: [CGRect] = []
+        targets: [CGRect], heights: [CGFloat], screen: CGSize, environmentHeight: CGFloat, viewport: CGFloat,
+        references: [CGRect] = [], extents: [CGRect] = [], drawings: [[Stroke]?] = []
     ) -> Layout {
         let build = { (columns: Columns) in
-            arrange(columns, targets: targets, heights: heights, screen: screen, environmentHeight: environmentHeight, viewport: viewport, references: references, extents: extents)
+            arrange(
+                columns, targets: targets, heights: heights, screen: screen, environmentHeight: environmentHeight,
+                viewport: viewport, references: references, extents: extents, drawings: drawings
+            )
         }
         let both = build(.both)
         let single = [build(.left), build(.right)]
@@ -130,46 +136,91 @@ enum CardLayout {
         let crossings: Int
     }
 
+    private struct StrokeObstacle {
+        let strokes: [Stroke]
+        let bounds: CGRect
+    }
+
     private static func arrange(
-        _ columns: Columns, targets: [CGRect], heights: [CGFloat], screen: CGSize, environmentHeight: CGFloat, viewport: CGFloat, references: [CGRect], extents: [CGRect]
+        _ columns: Columns, targets: [CGRect], heights: [CGFloat], screen: CGSize, environmentHeight: CGFloat,
+        viewport: CGFloat, references: [CGRect], extents: [CGRect], drawings: [[Stroke]?]
     ) -> Arrangement {
         var shot = CGRect(x: columns == .right ? margin : margin + column + gutter, y: margin, width: screen.width, height: screen.height)
         let rightX = shot.maxX + gutter
         let moved = targets.map { $0.offsetBy(dx: shot.minX, dy: shot.minY) }
-        let boxes = moved + references.map { $0.offsetBy(dx: shot.minX, dy: shot.minY) }
+        let movedDrawings: [[Stroke]?] = targets.indices.map { index in
+            guard index < drawings.count, let strokes = drawings[index], !strokes.isEmpty else { return nil }
+            return strokes.map { stroke in stroke.map { StrokePoint(x: $0.x + shot.minX, y: $0.y + shot.minY) } }
+        }
+        let drawingBounds = movedDrawings.map { $0.flatMap { Strokes.bounds(of: $0) } }
+        let drawingObstacles: [StrokeObstacle?] = movedDrawings.indices.map { index in
+            guard let strokes = movedDrawings[index], let bounds = drawingBounds[index] else { return nil }
+            return StrokeObstacle(strokes: strokes, bounds: bounds)
+        }
+        var activeBoxes = moved.indices.compactMap { movedDrawings[$0] == nil ? moved[$0] : nil }
+            + references.map { $0.offsetBy(dx: shot.minX, dy: shot.minY) }
+        func midY(_ index: Int) -> CGFloat {
+            drawingBounds[index]?.midY ?? moved[index].midY
+        }
         var cards = moved.map { _ in Card(isLeft: true, origin: .zero) }
+        var anchors = moved
         var paths: [[CGPoint]] = []
         let environment = CGPoint(x: columns == .left ? margin : rightX, y: margin)
         let underEnvironment = margin + environmentHeight + spacing * 2
         var nextLeft = columns == .left ? underEnvironment : margin, nextRight = underEnvironment
         var cost: CGFloat = 0, crossed = 0
-        for index in moved.indices.sorted(by: { (moved[$0].midY, $0) < (moved[$1].midY, $1) }) {
-            let target = moved[index]
-            let desired = max(target.midY - heights[index] / 2, margin)
+        for index in moved.indices.sorted(by: { (midY($0), $0) < (midY($1), $1) }) {
+            let strokes = movedDrawings[index]
+            let bounds = drawingBounds[index]
+            let otherStrokes = drawingObstacles.enumerated().compactMap { i, obstacle in i != index ? obstacle : nil }
+            func desiredFor(_ isLeft: Bool) -> CGFloat {
+                if let strokes, let bounds, let facing = Strokes.extremePoint(on: strokes, isLeft: isLeft, preferredY: bounds.midY) {
+                    return max(facing.y - heights[index] / 2, margin)
+                }
+                return max(midY(index) - heights[index] / 2, margin)
+            }
             var options: [Card] = []
-            if columns != .right { options.append(Card(isLeft: true, origin: CGPoint(x: margin, y: max(desired, nextLeft)))) }
-            if columns != .left { options.append(Card(isLeft: false, origin: CGPoint(x: rightX, y: max(desired, nextRight)))) }
-            let scored = options.map { card in
+            if columns != .right { options.append(Card(isLeft: true, origin: CGPoint(x: margin, y: max(desiredFor(true), nextLeft)))) }
+            if columns != .left { options.append(Card(isLeft: false, origin: CGPoint(x: rightX, y: max(desiredFor(false), nextRight)))) }
+            let scored = options.map { initialCard -> (card: Card, anchor: CGRect, path: [CGPoint], count: Int, cost: CGFloat) in
+                var card = initialCard
+                let penalty = columns == .both && !card.isLeft ? rightColumnPenalty : 0
+                if let strokes, let bounds {
+                    var picked = pickDrawingAnchor(card, strokes: strokes, drawingBounds: bounds, shotBounds: shot, boxes: activeBoxes, earlier: paths, otherStrokes: otherStrokes)
+                    let minY = card.isLeft ? nextLeft : nextRight
+                    let alignedY = max(picked.anchor.midY - heights[index] / 2, margin, minY)
+                    if abs(alignedY - card.origin.y) > 1 {
+                        let alignedCard = Card(isLeft: card.isLeft, origin: CGPoint(x: card.origin.x, y: alignedY))
+                        let aligned = pickDrawingAnchor(alignedCard, strokes: strokes, drawingBounds: bounds, shotBounds: shot, boxes: activeBoxes, earlier: paths, otherStrokes: otherStrokes)
+                        if aligned.score < picked.score {
+                            card = alignedCard
+                            picked = aligned
+                        }
+                    }
+                    return (card: card, anchor: picked.anchor, path: picked.path, count: picked.count, cost: picked.score + penalty)
+                }
+                let target = moved[index]
                 let curve = connector(card, to: target)
                 let path = polyline(curve)
-                let count = crossings(path, target: target, boxes: boxes, earlier: paths)
-                let penalty = columns == .both && !card.isLeft ? rightColumnPenalty : 0
+                let count = crossings(path, target: target, boxes: activeBoxes, earlier: paths, otherStrokes: otherStrokes)
                 let length = hypot(curve.end.x - curve.start.x, curve.end.y - curve.start.y)
-                return (card: card, path: path, count: count, cost: length + penalty + CGFloat(count) * crossingPenalty)
+                return (card: card, anchor: target, path: path, count: count, cost: length + penalty + CGFloat(count) * crossingPenalty)
             }
             let best = scored.dropFirst().reduce(scored[0]) { chosen, option in option.cost <= chosen.cost ? option : chosen }
             cards[index] = best.card
+            anchors[index] = best.anchor
+            if strokes != nil { activeBoxes.append(best.anchor) }
             paths.append(best.path)
             cost += best.cost
             crossed += best.count
             if best.card.isLeft { nextLeft = best.card.origin.y + heights[index] + spacing } else { nextRight = best.card.origin.y + heights[index] + spacing }
         }
 
-        let bottoms = (targets + references + extents).map(\.maxY) + cards.indices.map { cards[$0].origin.y + heights[$0] - shot.minY }
+        let bottoms = anchors.map { $0.maxY - shot.minY } + (references + extents).map(\.maxY) + cards.indices.map { cards[$0].origin.y + heights[$0] - shot.minY }
         let lowest = max(0, bottoms.max() ?? 0)
         shot.size.height = min(screen.height, max(viewport, lowest + viewport / 2))
         let layout = Layout(
-            shot: shot, cards: cards, environment: environment,
+            shot: shot, cards: cards, anchors: anchors, environment: environment,
             watermark: Card(isLeft: columns == .left, origin: CGPoint(x: environment.x, y: (margin - watermark) / 2)),
             size: CGSize(
                 width: columns == .left ? shot.maxX + margin : rightX + column + margin,
@@ -177,6 +228,50 @@ enum CardLayout {
             )
         )
         return Arrangement(layout: layout, cost: cost, crossings: crossed)
+    }
+
+    private static func pickDrawingAnchor(
+        _ card: Card, strokes: [Stroke], drawingBounds: CGRect, shotBounds: CGRect, boxes: [CGRect], earlier: [[CGPoint]], otherStrokes: [StrokeObstacle]
+    ) -> (anchor: CGRect, path: [CGPoint], count: Int, length: CGFloat, score: CGFloat) {
+        let start = CGPoint(x: card.isLeft ? card.origin.x + column : card.origin.x, y: card.origin.y + padding + badge / 2)
+        let adjustedStart = CGPoint(x: start.x + (card.isLeft ? badge / 2 : -badge / 2), y: start.y)
+        let nonEnclosing = boxes.filter { !encloses($0, drawingBounds) }
+        func evaluate(_ point: CGPoint) -> (anchor: CGRect, path: [CGPoint], count: Int, length: CGFloat, score: CGFloat) {
+            let anchor = Strokes.badgeRect(at: point, within: shotBounds, badgeSize: badge)
+            let curve = connector(card, to: anchor)
+            let path = polyline(curve)
+            let count = crossings(path, target: anchor, boxes: boxes, earlier: earlier, otherStrokes: otherStrokes)
+                + nonEnclosing.filter { overlaps(anchor, $0) }.count
+            let length = hypot(curve.end.x - curve.start.x, curve.end.y - curve.start.y)
+            return (anchor, path, count, length, length + CGFloat(count) * crossingPenalty)
+        }
+        let nearest = Strokes.nearestPoint(on: strokes, to: adjustedStart)!
+        let first = evaluate(nearest)
+        if first.count == 0 { return first }
+
+        var best = first
+        func consider(_ point: CGPoint) {
+            let option = evaluate(point)
+            if option.score < best.score || (option.score == best.score && option.length < best.length) {
+                best = option
+            }
+        }
+        for stroke in strokes where stroke.count > 1 {
+            for index in 1..<stroke.count {
+                consider(Strokes.nearestOnSegment(adjustedStart, from: stroke[index - 1], to: stroke[index]))
+            }
+        }
+        for sample in Strokes.samplePoints(on: strokes) { consider(sample) }
+        return best
+    }
+
+    private static func overlaps(_ a: CGRect, _ b: CGRect) -> Bool {
+        a.minX < b.maxX && a.maxX > b.minX && a.minY < b.maxY && a.maxY > b.minY
+    }
+
+    private static func encloses(_ outer: CGRect, _ inner: CGRect) -> Bool {
+        outer.minX <= inner.minX + 0.5 && outer.minY <= inner.minY + 0.5
+            && outer.maxX >= inner.maxX - 0.5 && outer.maxY >= inner.maxY - 0.5
     }
 
     private static let samples = 16
@@ -195,18 +290,30 @@ enum CardLayout {
         }
     }
 
-    /// Boxes the path passes through, other than its target and the boxes around it, plus the
-    /// earlier paths it crosses.
-    private static func crossings(_ path: [CGPoint], target: CGRect, boxes: [CGRect], earlier: [[CGPoint]]) -> Int {
+    /// Boxes and other drawings' strokes the path passes through, other than its target and the
+    /// boxes/drawings around it, plus the earlier paths it crosses.
+    private static func crossings(
+        _ path: [CGPoint], target: CGRect, boxes: [CGRect], earlier: [[CGPoint]], otherStrokes: [StrokeObstacle] = []
+    ) -> Int {
         let end = path[path.count - 1]
         let pairs = zip(path, path.dropFirst()).map { ($0, $1) }
         let box = boxes.filter { box in
             !contains(box, end) && box != target && pairs.contains { segment($0.0, $0.1, crosses: box) }
         }.count
+        let strokes = otherStrokes.filter { obstacle in
+            !contains(obstacle.bounds, end)
+                && pairs.contains { segment($0.0, $0.1, crosses: obstacle.bounds) }
+                && obstacle.strokes.contains { stroke in
+                    zip(stroke, stroke.dropFirst()).contains { c, d in
+                        let p0 = CGPoint(x: c.x, y: c.y), p1 = CGPoint(x: d.x, y: d.y)
+                        return pairs.contains { segmentsCross($0.0, $0.1, p0, p1) }
+                    }
+                }
+        }.count
         let lines = earlier.filter { other in
             zip(other, other.dropFirst()).contains { c, d in pairs.contains { segmentsCross($0.0, $0.1, c, d) } }
         }.count
-        return box + lines
+        return box + strokes + lines
     }
 
     private static func contains(_ box: CGRect, _ point: CGPoint) -> Bool {
@@ -339,10 +446,12 @@ enum AnnotatedImage {
             return cropped(card.target)
         }
         let extents = cards.compactMap { $0.bounds.map(croppedFrame) }
+        let drawings: [[Stroke]?] = cards.map { $0.pureDrawing ? shiftedStrokes($0.strokes) : nil }
         let layout = CardLayout.place(
             targets: anchors, heights: cards.map(\.height),
             screen: CGSize(width: columns.width, height: capture.screen.height), environmentHeight: environmentHeight,
-            viewport: capture.visible.height, references: annotations.used.map { cropped($0.target) }, extents: extents
+            viewport: capture.visible.height, references: annotations.used.map { cropped($0.target) },
+            extents: extents, drawings: drawings
         )
         let shot = layout.shot
         let size = layout.size
@@ -363,8 +472,7 @@ enum AnnotatedImage {
             frame.stroke()
 
             let flagged = Set(annotations.items.filter { $0.target > 0 }.map(\.target))
-            for (card, anchor) in zip(cards, anchors) where !card.pureDrawing && card.screenNoteIndex <= 0 {
-                let target = anchor.offsetBy(dx: shot.minX, dy: shot.minY)
+            for (card, target) in zip(cards, layout.anchors) where !card.pureDrawing && card.screenNoteIndex <= 0 {
                 let box = UIBezierPath(roundedRect: target.insetBy(dx: -1, dy: -1), cornerRadius: 4)
                 box.lineWidth = stroke
                 box.setLineDash([6, 4], count: 2, phase: 0)
@@ -390,8 +498,7 @@ enum AnnotatedImage {
             }
             context.cgContext.restoreGState()
 
-            for ((card, anchor), placement) in zip(zip(cards, anchors), layout.cards) {
-                let target = anchor.offsetBy(dx: shot.minX, dy: shot.minY)
+            for ((card, target), placement) in zip(zip(cards, layout.anchors), layout.cards) {
                 let curve = CardLayout.connector(placement, to: target)
                 let end = curve.end
                 let line = UIBezierPath()
@@ -419,7 +526,7 @@ enum AnnotatedImage {
                 drawTag(reference.tag, color: color, corner: CGPoint(x: target.maxX, y: target.minY), within: shot)
             }
 
-            for ((card, anchor), placement) in zip(zip(cards, anchors), layout.cards) {
+            for ((card, target), placement) in zip(zip(cards, layout.anchors), layout.cards) {
                 let rect = CGRect(origin: placement.origin, size: CGSize(width: column, height: card.height))
                 let background = UIBezierPath(roundedRect: rect, cornerRadius: 10)
                 let border = tint(card.color)
@@ -442,7 +549,7 @@ enum AnnotatedImage {
                     with: CGRect(x: rect.minX + padding, y: rect.minY + card.body + footerPadding, width: column - padding * 2, height: card.height - card.body - footerPadding * 2),
                     options: [.usesLineFragmentOrigin], context: nil
                 )
-                drawDot(CardLayout.connector(placement, to: anchor.offsetBy(dx: shot.minX, dy: shot.minY)).start, color: card.color)
+                drawDot(CardLayout.connector(placement, to: target).start, color: card.color)
             }
 
             environment.draw(with: CGRect(origin: layout.environment, size: CGSize(width: column, height: environmentHeight)), options: [.usesLineFragmentOrigin], context: nil)

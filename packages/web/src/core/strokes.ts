@@ -235,6 +235,107 @@ export function screenNoteBadgeRect(index: number, bounds: Frame, badgeSize: num
   };
 }
 
+/** Closest point on segment `(a, b)` to `point`. */
+export function nearestOnSegment(point: Point, a: Point, b: Point): Point {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const lengthSq = dx * dx + dy * dy;
+  if (lengthSq === 0) return a;
+  const t = Math.min(Math.max(((point.x - a.x) * dx + (point.y - a.y) * dy) / lengthSq, 0), 1);
+  return { x: a.x + t * dx, y: a.y + t * dy };
+}
+
+/** Closest point anywhere along `strokes` to `point`, or `undefined` when empty. */
+export function nearestPointOnStrokes(
+  strokes: readonly Stroke[],
+  point: Point,
+): Point | undefined {
+  let best: Point | undefined;
+  let bestDistSq = Number.POSITIVE_INFINITY;
+  for (const stroke of strokes) {
+    if (stroke.length === 1) {
+      const only = stroke[0]!;
+      const distSq = (only.x - point.x) ** 2 + (only.y - point.y) ** 2;
+      if (distSq < bestDistSq) {
+        bestDistSq = distSq;
+        best = only;
+      }
+      continue;
+    }
+    for (let i = 1; i < stroke.length; i += 1) {
+      const candidate = nearestOnSegment(point, stroke[i - 1]!, stroke[i]!);
+      const distSq = (candidate.x - point.x) ** 2 + (candidate.y - point.y) ** 2;
+      if (distSq < bestDistSq) {
+        bestDistSq = distSq;
+        best = candidate;
+      }
+    }
+  }
+  return best;
+}
+
+/** Point on `strokes` furthest toward `side`, breaking ties by proximity to `preferredY` then smaller `y`. */
+export function extremePointOnStrokes(
+  strokes: readonly Stroke[],
+  side: "left" | "right",
+  preferredY: number,
+): Point | undefined {
+  let best: Point | undefined;
+  for (const stroke of strokes) {
+    for (const point of stroke) {
+      if (!best) {
+        best = point;
+        continue;
+      }
+      const betterX = side === "left" ? point.x < best.x : point.x > best.x;
+      if (betterX) {
+        best = point;
+      } else if (point.x === best.x) {
+        const dPoint = Math.abs(point.y - preferredY);
+        const dBest = Math.abs(best.y - preferredY);
+        if (dPoint < dBest || (dPoint === dBest && point.y < best.y)) best = point;
+      }
+    }
+  }
+  return best;
+}
+
+/** Candidate points along `strokes` (all vertices plus points spaced every `step` points along long segments). */
+export function strokeSamplePoints(strokes: readonly Stroke[], step = 24): Point[] {
+  const samples: Point[] = [];
+  for (const stroke of strokes) {
+    for (let i = 0; i < stroke.length; i += 1) {
+      const curr = stroke[i]!;
+      samples.push(curr);
+      if (i + 1 < stroke.length) {
+        const next = stroke[i + 1]!;
+        const dist = Math.hypot(next.x - curr.x, next.y - curr.y);
+        if (dist > step) {
+          const count = Math.floor(dist / step);
+          for (let k = 1; k <= count; k += 1) {
+            const t = k / (count + 1);
+            samples.push({ x: curr.x + (next.x - curr.x) * t, y: curr.y + (next.y - curr.y) * t });
+          }
+        }
+      }
+    }
+  }
+  return samples;
+}
+
+/** Clamps a badge center into `bounds` and returns its square badge frame. */
+export function badgeRectAt(point: Point, bounds: Frame, badgeSize: number): Frame {
+  const inset = badgeSize / 2 + 2;
+  const cx = clamp(point.x, bounds.x + inset, bounds.x + bounds.width - inset);
+  const cy = clamp(point.y, bounds.y + inset, bounds.y + bounds.height - inset);
+  return {
+    x: cx - badgeSize / 2,
+    y: cy - badgeSize / 2,
+    width: badgeSize,
+    height: badgeSize,
+  };
+}
+
 export function strokesEqual(a: readonly Stroke[], b: readonly Stroke[]): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i += 1) {

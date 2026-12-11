@@ -1,4 +1,13 @@
 import type { Frame, Point, Size } from "./model.ts";
+import {
+  badgeRectAt,
+  extremePointOnStrokes,
+  nearestOnSegment,
+  nearestPointOnStrokes,
+  strokeBounds,
+  strokeSamplePoints,
+  type Stroke,
+} from "./strokes.ts";
 
 export const cards = {
   margin: 24,
@@ -96,6 +105,8 @@ export type Card = { isLeft: boolean; origin: Point };
 export type Layout = {
   shot: Frame;
   cards: Card[];
+  /** Target frame each card connects to in image coordinates (the chosen badge rect for pure drawings). */
+  anchors: Frame[];
   environment: Point;
   watermark: Card;
   size: Size;
@@ -174,8 +185,31 @@ const contains = (box: Frame, point: Point) =>
   point.y >= box.y &&
   point.y <= box.y + box.height;
 
-/** Boxes the path passes through, other than its target and the boxes around it, plus the earlier paths it crosses. */
-function crossings(path: Point[], target: Frame, boxes: Frame[], earlier: Point[][]) {
+const overlaps = (a: Frame, b: Frame) =>
+  a.x < b.x + b.width &&
+  a.x + a.width > b.x &&
+  a.y < b.y + b.height &&
+  a.y + a.height > b.y;
+
+const encloses = (outer: Frame, inner: Frame) =>
+  outer.x <= inner.x + 0.5 &&
+  outer.y <= inner.y + 0.5 &&
+  outer.x + outer.width >= inner.x + inner.width - 0.5 &&
+  outer.y + outer.height >= inner.y + inner.height - 0.5;
+
+type StrokeObstacle = { strokes: readonly Stroke[]; bounds: Frame };
+
+/**
+ * Boxes and other drawings' strokes the path passes through, other than its target and the boxes/drawings around it,
+ * plus the earlier paths it crosses.
+ */
+function crossings(
+  path: Point[],
+  target: Frame,
+  boxes: Frame[],
+  earlier: Point[][],
+  otherStrokes: StrokeObstacle[] = [],
+) {
   const end = path.at(-1)!;
   const pairs = path.slice(1).map((point, index) => [path[index]!, point] as const);
   const box = boxes.filter(
@@ -189,12 +223,79 @@ function crossings(path: Point[], target: Frame, boxes: Frame[], earlier: Point[
       ) &&
       pairs.some(([a, b]) => segmentCrossesBox(a, b, box)),
   ).length;
+  const strokes = otherStrokes.filter(
+    ({ strokes, bounds }) =>
+      !contains(bounds, end) &&
+      pairs.some(([a, b]) => segmentCrossesBox(a, b, bounds)) &&
+      strokes.some((stroke) =>
+        stroke
+          .slice(1)
+          .some((d, index) => pairs.some(([a, b]) => segmentsCross(a, b, stroke[index]!, d))),
+      ),
+  ).length;
   const paths = earlier.filter((other) =>
     other
       .slice(1)
       .some((d, index) => pairs.some(([a, b]) => segmentsCross(a, b, other[index]!, d))),
   ).length;
-  return box + paths;
+  return box + strokes + paths;
+}
+
+/**
+ * Picks the nearest point on a pure drawing's strokes to `card` (avoiding curve crossings and overlapping
+ * non-enclosing boxes/badges where possible), returning its clamped badge frame and layout cost.
+ */
+function pickDrawingAnchor(
+  card: Card,
+  strokes: readonly Stroke[],
+  drawingBounds: Frame,
+  shotBounds: Frame,
+  boxes: Frame[],
+  earlier: Point[][],
+  otherStrokes: StrokeObstacle[],
+) {
+  const { column, padding, badge, crossingPenalty } = cards;
+  const start: Point = {
+    x: card.isLeft ? card.origin.x + column : card.origin.x,
+    y: card.origin.y + padding + badge / 2,
+  };
+  const adjustedStart: Point = {
+    x: start.x + (card.isLeft ? badge / 2 : -badge / 2),
+    y: start.y,
+  };
+  const nonEnclosing = boxes.filter((box) => !encloses(box, drawingBounds));
+  const evaluate = (point: Point) => {
+    const anchor = badgeRectAt(point, shotBounds, badge);
+    const curve = connector(card, anchor);
+    const path = polyline(curve);
+    const count =
+      crossings(path, anchor, boxes, earlier, otherStrokes) +
+      nonEnclosing.filter((box) => overlaps(anchor, box)).length;
+    const length = Math.hypot(curve.end.x - curve.start.x, curve.end.y - curve.start.y);
+    return { anchor, path, count, length, score: length + count * crossingPenalty };
+  };
+
+  const nearest = nearestPointOnStrokes(strokes, adjustedStart)!;
+  const first = evaluate(nearest);
+  if (first.count === 0) return first;
+
+  let best = first;
+  const consider = (point: Point) => {
+    const option = evaluate(point);
+    if (
+      option.score < best.score ||
+      (option.score === best.score && option.length < best.length)
+    ) {
+      best = option;
+    }
+  };
+  for (const stroke of strokes) {
+    for (let i = 1; i < stroke.length; i += 1) {
+      consider(nearestOnSegment(adjustedStart, stroke[i - 1]!, stroke[i]!));
+    }
+  }
+  for (const sample of strokeSamplePoints(strokes)) consider(sample);
+  return best;
 }
 
 type Columns = "both" | "left" | "right";
@@ -209,6 +310,7 @@ function arrange(
   viewport: number,
   references: Frame[],
   extents: Frame[],
+  drawings: (readonly Stroke[] | undefined)[],
 ): Arrangement {
   const { margin, column, gutter, spacing, rightColumnPenalty, crossingPenalty, watermark } = cards;
   const shot = {
@@ -220,9 +322,26 @@ function arrange(
   const rightX = shot.x + shot.width + gutter;
   const inShot = (frame: Frame) => ({ ...frame, x: frame.x + shot.x, y: frame.y + shot.y });
   const moved = targets.map(inShot);
-  const boxes = [...moved, ...references.map(inShot)];
-  const midY = (index: number) => moved[index]!.y + moved[index]!.height / 2;
+  const movedDrawings = drawings.map((strokes) =>
+    strokes?.length
+      ? strokes.map((stroke) => stroke.map((point) => ({ x: point.x + shot.x, y: point.y + shot.y })))
+      : undefined,
+  );
+  const drawingBounds = movedDrawings.map((strokes) => (strokes ? strokeBounds(strokes) : undefined));
+  const drawingObstacles: (StrokeObstacle | undefined)[] = movedDrawings.map((strokes, index) =>
+    strokes && drawingBounds[index] ? { strokes, bounds: drawingBounds[index]! } : undefined,
+  );
+  // Fixed obstacles: non-drawing item boxes and all reference boxes. Drawing badges are added once placed.
+  const activeBoxes: Frame[] = [
+    ...moved.filter((_, index) => !movedDrawings[index]),
+    ...references.map(inShot),
+  ];
+  const midY = (index: number) => {
+    const bounds = drawingBounds[index];
+    return bounds ? bounds.y + bounds.height / 2 : moved[index]!.y + moved[index]!.height / 2;
+  };
   const placed: Card[] = moved.map(() => ({ isLeft: true, origin: { x: 0, y: 0 } }));
+  const anchors: Frame[] = [...moved];
   const paths: Point[][] = [];
   const environment = { x: columns === "left" ? margin : rightX, y: margin };
   const underEnvironment = margin + environmentHeight + spacing * 2;
@@ -232,23 +351,95 @@ function arrange(
   let crossed = 0;
   const order = moved.map((_, index) => index).toSorted((a, b) => midY(a) - midY(b) || a - b);
   for (const index of order) {
-    const target = moved[index]!;
-    const desired = Math.max(midY(index) - heights[index]! / 2, margin);
+    const strokes = movedDrawings[index];
+    const bounds = drawingBounds[index];
+    const otherStrokes = drawingObstacles.filter(
+      (obstacle, i): obstacle is StrokeObstacle => i !== index && obstacle !== undefined,
+    );
+    const desiredFor = (isLeft: boolean) => {
+      if (strokes && bounds) {
+        const facing = extremePointOnStrokes(
+          strokes,
+          isLeft ? "left" : "right",
+          bounds.y + bounds.height / 2,
+        )!;
+        return Math.max(facing.y - heights[index]! / 2, margin);
+      }
+      return Math.max(midY(index) - heights[index]! / 2, margin);
+    };
     const options: Card[] = [];
-    if (columns !== "right")
-      options.push({ isLeft: true, origin: { x: margin, y: Math.max(desired, nextLeft) } });
-    if (columns !== "left")
-      options.push({ isLeft: false, origin: { x: rightX, y: Math.max(desired, nextRight) } });
-    const scored = options.map((card) => {
+    if (columns !== "right") {
+      options.push({ isLeft: true, origin: { x: margin, y: Math.max(desiredFor(true), nextLeft) } });
+    }
+    if (columns !== "left") {
+      options.push({
+        isLeft: false,
+        origin: { x: rightX, y: Math.max(desiredFor(false), nextRight) },
+      });
+    }
+    const scored = options.map((initialCard) => {
+      let card = initialCard;
+      const penalty = columns === "both" && !card.isLeft ? rightColumnPenalty : 0;
+      if (strokes && bounds) {
+        let picked = pickDrawingAnchor(
+          card,
+          strokes,
+          bounds,
+          shot,
+          activeBoxes,
+          paths,
+          otherStrokes,
+        );
+        const minY = card.isLeft ? nextLeft : nextRight;
+        const alignedY = Math.max(
+          picked.anchor.y + picked.anchor.height / 2 - heights[index]! / 2,
+          margin,
+          minY,
+        );
+        if (Math.abs(alignedY - card.origin.y) > 1) {
+          const alignedCard: Card = {
+            isLeft: card.isLeft,
+            origin: { x: card.origin.x, y: alignedY },
+          };
+          const aligned = pickDrawingAnchor(
+            alignedCard,
+            strokes,
+            bounds,
+            shot,
+            activeBoxes,
+            paths,
+            otherStrokes,
+          );
+          if (aligned.score < picked.score) {
+            card = alignedCard;
+            picked = aligned;
+          }
+        }
+        return {
+          card,
+          anchor: picked.anchor,
+          path: picked.path,
+          count: picked.count,
+          cost: picked.score + penalty,
+        };
+      }
+      const target = moved[index]!;
       const curve = connector(card, target);
       const path = polyline(curve);
-      const count = crossings(path, target, boxes, paths);
+      const count = crossings(path, target, activeBoxes, paths, otherStrokes);
       const length = Math.hypot(curve.end.x - curve.start.x, curve.end.y - curve.start.y);
-      const penalty = columns === "both" && !card.isLeft ? rightColumnPenalty : 0;
-      return { card, path, count, cost: length + penalty + count * crossingPenalty };
+      return {
+        card,
+        anchor: target,
+        path,
+        count,
+        cost: length + penalty + count * crossingPenalty,
+      };
     });
     const best = scored.reduce((chosen, option) => (option.cost <= chosen.cost ? option : chosen));
     placed[index] = best.card;
+    anchors[index] = best.anchor;
+    if (strokes) activeBoxes.push(best.anchor);
     paths.push(best.path);
     cost += best.cost;
     crossed += best.count;
@@ -258,7 +449,8 @@ function arrange(
 
   const lowest = Math.max(
     0,
-    ...[...targets, ...references, ...extents].map((frame) => frame.y + frame.height),
+    ...anchors.map((frame) => frame.y + frame.height - shot.y),
+    ...[...references, ...extents].map((frame) => frame.y + frame.height),
     ...placed.map((card, index) => card.origin.y + heights[index]! - shot.y),
   );
   shot.height = Math.min(screen.height, Math.max(viewport, lowest + viewport / 2));
@@ -266,6 +458,7 @@ function arrange(
   return {
     shot,
     cards: placed,
+    anchors,
     environment,
     watermark: {
       isLeft: columns === "left",
@@ -283,13 +476,14 @@ function arrange(
 /**
  * Where the image export puts each item's card. Cards go in the column whose path to the target costs least: its
  * length, `rightColumnPenalty` points for the right column, and `crossingPenalty` for each other box or earlier path
- * it crosses, as level with the target as the cards above allow. The watermark sits in the top margin, centered in it,
+ * it crosses, as level with the target as the cards above allow. Pure drawings anchor their badge on the nearest
+ * unobstructed point along their strokes. The watermark sits in the top margin, centered in it,
  * in the outer corner of the environment's column. The environment sits at the top of the right column, and
  * right-column cards start below it. When one column holds the
  * environment and every card with no crossing and no taller image, the image drops the other column and keeps only a
  * margin on that side, and of the two sides it takes the one whose paths are shorter in total. A tall capture is cut half the
  * height that was on screen below the lowest box or card, and never shorter than that height, and `shot` is the part
- * that is drawn. `targets` and `references` are frames in the capture. The layout's frames are in the image.
+ * that is drawn. `targets`, `references`, `extents`, and `drawings` are in the capture. The layout's frames are in the image.
  */
 export function place(
   targets: Frame[],
@@ -299,9 +493,20 @@ export function place(
   viewport: number,
   references: Frame[] = [],
   extents: Frame[] = [],
+  drawings: (readonly Stroke[] | undefined)[] = [],
 ): Layout {
   const build = (columns: Columns) =>
-    arrange(columns, targets, heights, screen, environmentHeight, viewport, references, extents);
+    arrange(
+      columns,
+      targets,
+      heights,
+      screen,
+      environmentHeight,
+      viewport,
+      references,
+      extents,
+      drawings,
+    );
   const both = build("both");
   const single = [build("left"), build("right")]
     .filter((option) => option.crossings === 0 && option.size.height <= both.size.height)
@@ -309,6 +514,6 @@ export function place(
       (chosen, option) => (chosen && chosen.cost <= option.cost ? chosen : option),
       undefined,
     );
-  const { shot, cards: placed, environment, watermark, size } = single ?? both;
-  return { shot, cards: placed, environment, watermark, size };
+  const { shot, cards: placed, anchors, environment, watermark, size } = single ?? both;
+  return { shot, cards: placed, anchors, environment, watermark, size };
 }

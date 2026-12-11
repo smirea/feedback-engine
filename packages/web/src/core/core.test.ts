@@ -634,8 +634,8 @@ test("the shared fixture gives the same answers as on iOS", () => {
   ).toEqual(expected.segments);
   expect(JSON.parse(JSON.stringify(report(capture, annotations)))).toEqual(expected.report);
   expect(
-    fixture.cards.map((cards) =>
-      place(
+    fixture.cards.map((cards) => {
+      const { anchors: _, ...rest } = place(
         cards.targets,
         cards.heights,
         cards.screen,
@@ -643,8 +643,9 @@ test("the shared fixture gives the same answers as on iOS", () => {
         cards.viewport,
         cards.references,
         cards.extents ?? [],
-      ),
-    ),
+      );
+      return rest;
+    }),
   ).toEqual(expected.cards);
   expect(
     fixture.strokes.map((case_) => {
@@ -669,6 +670,76 @@ test("the shared fixture gives the same answers as on iOS", () => {
     placeholder: name.placeholder,
     prompt: name.prompt,
   }).toEqual(expected.taskTitle);
+});
+
+test("a pure drawing anchors its badge on the nearest unobstructed point of its strokes to its card", () => {
+  // Drawn right-to-left on the left half of the screen: first point is at x=240, nearest point to left column is x=80.
+  const stroke = [
+    { x: 240, y: 260 },
+    { x: 80, y: 260 },
+  ];
+  const layout = place(
+    [frame(230, 250, 20, 20)],
+    [60],
+    { width: 600, height: 800 },
+    100,
+    800,
+    [],
+    [frame(80, 260, 160, 0)],
+    [[stroke]],
+  );
+  expect(layout.cards[0]!.isLeft).toBe(true);
+  // Badge center sits on (80, 260) in capture coords -> shot.x + 80 - 10, shot.y + 260 - 10.
+  expect(layout.anchors[0]).toEqual({
+    x: layout.shot.x + 70,
+    y: layout.shot.y + 250,
+    width: 20,
+    height: 20,
+  });
+
+  // When a reference box covers the left end (80, 260), the anchor slides clear of that box onto the stroke.
+  const blocked = place(
+    [frame(230, 250, 20, 20)],
+    [60],
+    { width: 600, height: 800 },
+    100,
+    800,
+    [frame(60, 240, 40, 40)],
+    [frame(80, 260, 160, 0)],
+    [[stroke]],
+  );
+  expect(blocked.cards[0]!.isLeft).toBe(false);
+  // Choosing the right column connects cleanly to (240, 260) without crossing or overlapping the reference box.
+  expect(blocked.anchors[0]).toEqual({
+    x: blocked.shot.x + 230,
+    y: blocked.shot.y + 250,
+    width: 20,
+    height: 20,
+  });
+
+  // Two side-by-side pure drawings blocking each other's single-column paths split across columns so neither curve crosses the other's strokes.
+  const leftBar = [
+    { x: 160, y: 120 },
+    { x: 160, y: 420 },
+  ];
+  const rightBar = [
+    { x: 360, y: 120 },
+    { x: 360, y: 420 },
+  ];
+  const pair = place(
+    [frame(150, 110, 20, 20), frame(350, 110, 20, 20)],
+    [60, 60],
+    { width: 600, height: 800 },
+    100,
+    800,
+    [],
+    [frame(160, 120, 0, 300), frame(360, 120, 0, 300)],
+    [[leftBar], [rightBar]],
+  );
+  expect(pair.cards[0]!.isLeft).toBe(true);
+  expect(pair.cards[1]!.isLeft).toBe(false);
+  expect(pair.anchors[0]!.x).toBe(pair.shot.x + 150);
+  expect(pair.anchors[1]!.x).toBe(pair.shot.x + 350);
 });
 
 test("a capped capture ends between two rows, as on iOS", () => {
