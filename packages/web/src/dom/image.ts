@@ -288,7 +288,9 @@ export function annotatedImage(
   const flagged = new Set(
     annotations.items.filter((item) => item.target > 0).map((item) => item.target),
   );
-  const unflagged = annotations.used.filter((reference) => !flagged.has(reference.target));
+  const unflagged = annotations.used.filter(
+    (reference) => reference.strokes.length || !flagged.has(reference.target),
+  );
   const environment = layout(
     context,
     [
@@ -314,18 +316,19 @@ export function annotatedImage(
           ]
         : []),
       ...unflagged.map((reference) => {
-        const source = nearestSource(capture, reference.target);
+        const isDrawing = reference.strokes.length > 0;
+        const source = isDrawing ? undefined : nearestSource(capture, reference.target);
         return {
           runs: [
             {
               text: ` ${tag(reference)} `,
               font: `700 11px ${sans}`,
               color: "white",
-              background: paletteColor(annotations.colorIndex(reference.target)),
+              background: paletteColor(reference.number - 1),
             },
             ...(source ? [{ text: ` ${source}`, font: `11px ${mono}`, color: primary }] : []),
             {
-              text: ` ${title(capture.nodes[reference.target]!)}`,
+              text: ` ${isDrawing ? "Drawing" : title(capture.nodes[reference.target]!)}`,
               font: `12.5px ${sans}`,
               color: primary,
             },
@@ -352,7 +355,7 @@ export function annotatedImage(
                   text: ` ${segment.text} `,
                   font: `600 14px ${sans}`,
                   color: "white",
-                  background: paletteColor(annotations.colorIndex(segment.reference.target)),
+                  background: paletteColor(segment.reference.number - 1),
                 }
               : { text: segment.text, font: `14px ${sans}`, color: primary },
           ),
@@ -393,9 +396,13 @@ export function annotatedImage(
     if (!item.pureDrawing) markedFrames.push(capture.nodes[item.target]!.frame);
     if (item.bounds) markedFrames.push(item.bounds);
   }
-  for (const reference of annotations.used) {
-    markedFrames.push(capture.nodes[reference.target]!.frame);
-  }
+  const nodeReferences = annotations.used.filter((reference) => !reference.strokes.length);
+  const drawingReferences = annotations.used.flatMap((reference) => {
+    const bounds = strokeBounds(reference.strokes);
+    return bounds ? [{ ...reference, bounds, color: paletteColor(reference.number - 1) }] : [];
+  });
+  for (const reference of nodeReferences) markedFrames.push(capture.nodes[reference.target]!.frame);
+  for (const reference of drawingReferences) markedFrames.push(reference.bounds);
   const columns = crop(
     markedFrames,
     capture.nodes.slice(1).map((node) => node.frame),
@@ -414,7 +421,10 @@ export function annotatedImage(
         ? screenNoteBadgeRect(item.screenNoteIndex, croppedScreen, badgeSize)
         : cropped(item.target),
   );
-  const extents = items.flatMap((item) => (item.bounds ? [croppedFrame(item.bounds)] : []));
+  const extents = [
+    ...items.flatMap((item) => (item.bounds ? [croppedFrame(item.bounds)] : [])),
+    ...drawingReferences.map((reference) => croppedFrame(reference.bounds)),
+  ];
   const drawings = items.map((item) =>
     item.pureDrawing ? shiftedStrokes(item.strokes) : undefined,
   );
@@ -424,9 +434,10 @@ export function annotatedImage(
     { width: columns.width, height: capture.size.height },
     environmentHeight,
     capture.visible.height,
-    annotations.used.map((reference) => cropped(reference.target)),
+    nodeReferences.map((reference) => cropped(reference.target)),
     extents,
     drawings,
+    drawingReferences.map((reference) => shiftedStrokes(reference.strokes)),
   );
   const { shot, size } = placed;
   const exportScale = Math.min(pixelRatio, Math.sqrt(pixelBudget / (size.width * size.height)));
@@ -452,13 +463,9 @@ export function annotatedImage(
       dashedBox(context, placed.anchors[index]!, item.color);
     }
   }
-  for (const reference of annotations.used) {
+  for (const reference of nodeReferences) {
     if (!flagged.has(reference.target)) {
-      dashedBox(
-        context,
-        inShot(cropped(reference.target)),
-        paletteColor(annotations.colorIndex(reference.target)),
-      );
+      dashedBox(context, inShot(cropped(reference.target)), paletteColor(reference.number - 1));
     }
   }
 
@@ -466,9 +473,9 @@ export function annotatedImage(
   context.save();
   roundedRect(context, shot, 12);
   context.clip();
-  for (const item of items) {
-    if (item.strokes.length) {
-      drawStrokes(context, item.strokes, { x: shot.x - columns.x, y: shot.y }, item.color);
+  for (const drawn of [...items, ...drawingReferences]) {
+    if (drawn.strokes.length) {
+      drawStrokes(context, drawn.strokes, { x: shot.x - columns.x, y: shot.y }, drawn.color);
     }
   }
   context.restore();
@@ -494,10 +501,19 @@ export function annotatedImage(
     if (badgeAnchored) dot(context, end, item.color);
   }
 
-  for (const reference of annotations.used) {
-    const color = paletteColor(annotations.colorIndex(reference.target));
+  for (const reference of nodeReferences) {
     const target = inShot(cropped(reference.target));
-    referenceTag(context, tag(reference), color, { x: target.x + target.width, y: target.y }, shot);
+    referenceTag(
+      context,
+      tag(reference),
+      paletteColor(reference.number - 1),
+      { x: target.x + target.width, y: target.y },
+      shot,
+    );
+  }
+  for (const reference of drawingReferences) {
+    const bounds = inShot(croppedFrame(reference.bounds));
+    referenceTag(context, tag(reference), reference.color, { x: bounds.x + bounds.width, y: bounds.y }, shot);
   }
 
   for (const [index, item] of items.entries()) {

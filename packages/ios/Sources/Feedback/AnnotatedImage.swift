@@ -99,16 +99,18 @@ enum CardLayout {
         return (start, end - start)
     }
 
-    /// `targets`, `references`, `extents`, and `drawings` are in the capture; the layout's frames are in the image.
-    /// `extents` only feed the bottom cut and never act as connector obstacles.
+    /// `references` are the referenced nodes' boxes, and `referenceDrawings` the strokes of each
+    /// drawing reference, which curves avoid as they avoid other items' drawings. `targets`,
+    /// `references`, `extents`, `drawings`, and `referenceDrawings` are in the capture; the layout's
+    /// frames are in the image. `extents` only feed the bottom cut and never act as connector obstacles.
     static func place(
         targets: [CGRect], heights: [CGFloat], screen: CGSize, environmentHeight: CGFloat, viewport: CGFloat,
-        references: [CGRect] = [], extents: [CGRect] = [], drawings: [[Stroke]?] = []
+        references: [CGRect] = [], extents: [CGRect] = [], drawings: [[Stroke]?] = [], referenceDrawings: [[Stroke]] = []
     ) -> Layout {
         let build = { (columns: Columns) in
             arrange(
                 columns, targets: targets, heights: heights, screen: screen, environmentHeight: environmentHeight,
-                viewport: viewport, references: references, extents: extents, drawings: drawings
+                viewport: viewport, references: references, extents: extents, drawings: drawings, referenceDrawings: referenceDrawings
             )
         }
         let both = build(.both)
@@ -143,14 +145,21 @@ enum CardLayout {
 
     private static func arrange(
         _ columns: Columns, targets: [CGRect], heights: [CGFloat], screen: CGSize, environmentHeight: CGFloat,
-        viewport: CGFloat, references: [CGRect], extents: [CGRect], drawings: [[Stroke]?]
+        viewport: CGFloat, references: [CGRect], extents: [CGRect], drawings: [[Stroke]?], referenceDrawings: [[Stroke]]
     ) -> Arrangement {
         var shot = CGRect(x: columns == .right ? margin : margin + column + gutter, y: margin, width: screen.width, height: screen.height)
         let rightX = shot.maxX + gutter
         let moved = targets.map { $0.offsetBy(dx: shot.minX, dy: shot.minY) }
+        func moveStrokes(_ strokes: [Stroke]) -> [Stroke] {
+            strokes.map { stroke in stroke.map { StrokePoint(x: $0.x + shot.minX, y: $0.y + shot.minY) } }
+        }
         let movedDrawings: [[Stroke]?] = targets.indices.map { index in
             guard index < drawings.count, let strokes = drawings[index], !strokes.isEmpty else { return nil }
-            return strokes.map { stroke in stroke.map { StrokePoint(x: $0.x + shot.minX, y: $0.y + shot.minY) } }
+            return moveStrokes(strokes)
+        }
+        let referenceObstacles: [StrokeObstacle] = referenceDrawings.compactMap { strokes in
+            let moved = moveStrokes(strokes)
+            return Strokes.bounds(of: moved).map { StrokeObstacle(strokes: moved, bounds: $0) }
         }
         let drawingBounds = movedDrawings.map { $0.flatMap { Strokes.bounds(of: $0) } }
         let drawingObstacles: [StrokeObstacle?] = movedDrawings.indices.map { index in
@@ -172,7 +181,7 @@ enum CardLayout {
         for index in moved.indices.sorted(by: { (midY($0), $0) < (midY($1), $1) }) {
             let strokes = movedDrawings[index]
             let bounds = drawingBounds[index]
-            let otherStrokes = drawingObstacles.enumerated().compactMap { i, obstacle in i != index ? obstacle : nil }
+            let otherStrokes = drawingObstacles.enumerated().compactMap { i, obstacle in i != index ? obstacle : nil } + referenceObstacles
             func desiredFor(_ isLeft: Bool) -> CGFloat {
                 if let strokes, let bounds, let facing = Strokes.extremePoint(on: strokes, isLeft: isLeft, preferredY: bounds.midY) {
                     return max(facing.y - heights[index] / 2, margin)
@@ -384,7 +393,7 @@ enum AnnotatedImage {
             let text = NSMutableAttributedString()
             for segment in annotations.segments(item.text) {
                 if let reference = segment.reference {
-                    let color = Palette.uiColor(annotations.colorIndex(of: reference.target))
+                    let color = Palette.uiColor(reference.number - 1)
                     text.append(NSAttributedString(string: "\u{00A0}\(segment.text)\u{00A0}", attributes: [
                         .font: UIFont.systemFont(ofSize: 14, weight: .semibold), .foregroundColor: UIColor.white, .backgroundColor: color,
                     ]))
@@ -423,9 +432,11 @@ enum AnnotatedImage {
             if !card.pureDrawing { markedFrames.append(capture.nodes[card.target].frame) }
             if let bounds = card.bounds { markedFrames.append(bounds) }
         }
-        for reference in annotations.used {
-            markedFrames.append(capture.nodes[reference.target].frame)
+        let nodeReferences = annotations.used.filter(\.strokes.isEmpty)
+        let drawingReferences = annotations.used.compactMap { reference in
+            Strokes.bounds(of: reference.strokes).map { (reference: reference, bounds: $0, color: Palette.uiColor(reference.number - 1)) }
         }
+        markedFrames += nodeReferences.map { capture.nodes[$0.target].frame } + drawingReferences.map(\.bounds)
         let columns = CardLayout.crop(
             marked: markedFrames,
             nodes: capture.nodes.dropFirst().map(\.frame), screen: capture.screen, viewport: capture.visible.height
@@ -445,13 +456,13 @@ enum AnnotatedImage {
             }
             return cropped(card.target)
         }
-        let extents = cards.compactMap { $0.bounds.map(croppedFrame) }
+        let extents = cards.compactMap { $0.bounds.map(croppedFrame) } + drawingReferences.map { croppedFrame($0.bounds) }
         let drawings: [[Stroke]?] = cards.map { $0.pureDrawing ? shiftedStrokes($0.strokes) : nil }
         let layout = CardLayout.place(
             targets: anchors, heights: cards.map(\.height),
             screen: CGSize(width: columns.width, height: capture.screen.height), environmentHeight: environmentHeight,
-            viewport: capture.visible.height, references: annotations.used.map { cropped($0.target) },
-            extents: extents, drawings: drawings
+            viewport: capture.visible.height, references: nodeReferences.map { cropped($0.target) },
+            extents: extents, drawings: drawings, referenceDrawings: drawingReferences.map { shiftedStrokes($0.reference.strokes) }
         )
         let shot = layout.shot
         let size = layout.size
@@ -479,8 +490,8 @@ enum AnnotatedImage {
                 card.color.withAlphaComponent(0.9).setStroke()
                 box.stroke()
             }
-            for reference in annotations.used where !flagged.contains(reference.target) {
-                let color = Palette.uiColor(annotations.colorIndex(of: reference.target))
+            for reference in nodeReferences where !flagged.contains(reference.target) {
+                let color = Palette.uiColor(reference.number - 1)
                 let target = cropped(reference.target).offsetBy(dx: shot.minX, dy: shot.minY)
                 let box = UIBezierPath(roundedRect: target.insetBy(dx: -1, dy: -1), cornerRadius: 4)
                 box.lineWidth = stroke
@@ -495,6 +506,9 @@ enum AnnotatedImage {
             let strokeOffset = CGPoint(x: shot.minX - columns.x, y: shot.minY)
             for card in cards where !card.strokes.isEmpty {
                 drawStrokes(card.strokes, offset: strokeOffset, color: card.color, in: context.cgContext)
+            }
+            for drawing in drawingReferences {
+                drawStrokes(drawing.reference.strokes, offset: strokeOffset, color: drawing.color, in: context.cgContext)
             }
             context.cgContext.restoreGState()
 
@@ -520,10 +534,13 @@ enum AnnotatedImage {
                 if badgeAnchored { drawDot(end, color: card.color) }
             }
 
-            for reference in annotations.used {
-                let color = Palette.uiColor(annotations.colorIndex(of: reference.target))
+            for reference in nodeReferences {
                 let target = cropped(reference.target).offsetBy(dx: shot.minX, dy: shot.minY)
-                drawTag(reference.tag, color: color, corner: CGPoint(x: target.maxX, y: target.minY), within: shot)
+                drawTag(reference.tag, color: Palette.uiColor(reference.number - 1), corner: CGPoint(x: target.maxX, y: target.minY), within: shot)
+            }
+            for drawing in drawingReferences {
+                let bounds = croppedFrame(drawing.bounds).offsetBy(dx: shot.minX, dy: shot.minY)
+                drawTag(drawing.reference.tag, color: drawing.color, corner: CGPoint(x: bounds.maxX, y: bounds.minY), within: shot)
             }
 
             for ((card, target), placement) in zip(zip(cards, layout.anchors), layout.cards) {
@@ -629,7 +646,7 @@ enum AnnotatedImage {
             ]))
         }
         let flagged = Set(annotations.items.filter { $0.target > 0 }.map(\.target))
-        let unflagged = annotations.used.filter { !flagged.contains($0.target) }
+        let unflagged = annotations.used.filter { !$0.strokes.isEmpty || !flagged.contains($0.target) }
         if !unflagged.isEmpty {
             let header = NSMutableParagraphStyle()
             header.paragraphSpacingBefore = 6
@@ -642,14 +659,15 @@ enum AnnotatedImage {
             text.append(NSAttributedString(string: "\n", attributes: [.font: UIFont.systemFont(ofSize: 12.5), .paragraphStyle: entry]))
             text.append(NSAttributedString(string: "\u{00A0}\(reference.tag)\u{00A0}", attributes: [
                 .font: UIFont.systemFont(ofSize: 11, weight: .bold), .foregroundColor: UIColor.white,
-                .backgroundColor: Palette.uiColor(annotations.colorIndex(of: reference.target)), .paragraphStyle: entry,
+                .backgroundColor: Palette.uiColor(reference.number - 1), .paragraphStyle: entry,
             ]))
-            if let source = capture.nearestComponent(from: reference.target)?.source {
+            let isDrawing = !reference.strokes.isEmpty
+            if !isDrawing, let source = capture.nearestComponent(from: reference.target)?.source {
                 text.append(NSAttributedString(string: " \(source.description)", attributes: [
                     .font: UIFont.monospacedSystemFont(ofSize: 11, weight: .regular), .foregroundColor: primary, .paragraphStyle: entry,
                 ]))
             }
-            text.append(NSAttributedString(string: " \(capture.nodes[reference.target].title)", attributes: [
+            text.append(NSAttributedString(string: " \(isDrawing ? "Drawing" : capture.nodes[reference.target].title)", attributes: [
                 .font: UIFont.systemFont(ofSize: 12.5), .foregroundColor: primary, .paragraphStyle: entry,
             ]))
         }

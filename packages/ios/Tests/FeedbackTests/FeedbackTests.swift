@@ -316,7 +316,8 @@ private func rowScene() -> RawScene {
     #expect(session.addStroke([CGPoint(x: 20, y: 30), CGPoint(x: 120, y: 30)]) == true)
     #expect(session.activeColorIndex == 0)
     #expect(session.isTyping == true)
-    #expect(session.canSubmit == false)
+    // A drawing needs no text.
+    #expect(session.canSubmit == true)
 
     session.text = "Move @"
     session.pick(at: CGPoint(x: 350, y: 220))
@@ -348,6 +349,47 @@ private func rowScene() -> RawScene {
     #expect(session.strokes.count == 1)
     session.submit()
     #expect(session.items.map { [$0.number, $0.target, $0.strokes.count] } == [[1, 0, 1], [3, 0, 1]])
+}
+
+@MainActor @Test func afterDrawInReferenceModeTheFirstStrokeWritesADrawingTokenLaterStrokesExtendItAndUndoingItsOnlyStrokeBringsTheAtBack() throws {
+    let session = Session(capture: capture(rowScene()))
+    session.pick(at: CGPoint(x: 50, y: 220))
+    session.text = "Move it @"
+    session.drawReference(true)
+    #expect(session.isDrawing)
+    session.pick(at: CGPoint(x: 350, y: 220))
+    #expect(session.referenceTarget == nil)
+    // The new item holds #1, so the drawing is #2.
+    #expect(session.drawColorIndex == 1)
+
+    session.addStroke([CGPoint(x: 20, y: 30), CGPoint(x: 120, y: 30)])
+    #expect(session.text == "Move it @2_Drawing ")
+    session.addStroke([CGPoint(x: 120, y: 30), CGPoint(x: 110, y: 40)])
+    #expect(session.strokes.isEmpty)
+    #expect(session.drawingReference?.strokes.count == 2)
+
+    session.undoStroke()
+    session.undoStroke()
+    #expect(session.text == "Move it @")
+    #expect(session.drawingReference == nil)
+    #expect(session.isDrawingReference)
+
+    session.addStroke([CGPoint(x: 20, y: 30), CGPoint(x: 120, y: 30)])
+    #expect(session.text == "Move it @2_Drawing ")
+    session.text += "here"
+    #expect(!session.isDrawing)
+    session.submit()
+    let exported = try #require(JSONSerialization.jsonObject(with: Data(session.json.utf8)) as? [String: Any])
+    #expect((exported["items"] as? [[String: Any]])?.map { $0["number"] as? Int } == [1])
+    #expect(exported["references"] as? NSArray == [
+        ["number": 2, "token": "@2_Drawing", "target": 0, "title": "Screen", "path": [0], "strokes": ["20,30 120,30"]],
+    ] as NSArray)
+
+    // A tap on the screen itself still references the screen node, not the drawing on it. The new item holds #3.
+    session.text = "@"
+    session.pick(at: CGPoint(x: 390, y: 790))
+    session.insertReference()
+    #expect(session.text == "@4_Screen ")
 }
 
 @MainActor @Test func multipleTextOnlyScreenNotesGetDistinctNumbersAndEditIndependentlyByID() {
@@ -919,6 +961,7 @@ private struct Fixture: Decodable {
         let on: Int?
         let reference: Int?
         let reserve: Bool?
+        let drawing: [[CGFloat]]?
         let strokes: [[[CGFloat]]]?
     }
 
@@ -1029,6 +1072,8 @@ private struct Fixture: Decodable {
             annotations.submit(text, on: target, strokes: strokes)
         } else if step.reserve == true {
             annotations.reserve()
+        } else if let drawing = step.drawing {
+            _ = annotations.drawing(drawing.map { StrokePoint(x: $0[0], y: $0[1]) })
         } else if let node = step.reference {
             _ = annotations.reference(nodes[node])
         }

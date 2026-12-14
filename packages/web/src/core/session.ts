@@ -34,6 +34,10 @@ export class Session {
   /** What a tap picks while the text ends in `@`, and how far up from it the reference sits. */
   private referencePick: number | undefined;
   referenceLevel = 0;
+  /** While the text ends in `@`, a drag draws a new drawing reference instead of a tap picking a node. */
+  drawsReference = false;
+  /** The number of the drawing reference the last strokes went to. It takes more strokes until the text changes. */
+  private drawingNumber: number | undefined;
   /** The id of every item that was in a completed share. */
   readonly shared = new Set<string>();
 
@@ -81,11 +85,45 @@ export class Session {
   set text(value: string) {
     if (this.editing) this.revision = value;
     else this.draft = value;
-    if (!this.isReferencing) this.referencePick = undefined;
+    this.drawingNumber = undefined;
+    if (!this.isReferencing) {
+      this.referencePick = undefined;
+      this.drawsReference = false;
+    }
   }
 
   get strokes(): Stroke[] {
     return this.editing ? (this.strokeRevision ?? this.editing.strokes) : this.draftStrokes;
+  }
+
+  /** The drawing reference that takes the next stroke, once its first stroke wrote its token into the text. */
+  get drawingReference(): Reference | undefined {
+    return this.drawingNumber === undefined
+      ? undefined
+      : this.annotations.references.find((reference) => reference.number === this.drawingNumber);
+  }
+
+  /** A drag draws a reference: the one being drawn, or a new one while the text ends in `@` and Draw is picked. */
+  get isDrawingReference() {
+    return this.drawingNumber !== undefined || (this.isReferencing && this.drawsReference);
+  }
+
+  /** A drag draws, and a tap picks nothing. */
+  get isDrawing() {
+    return this.isDrawingReference || (this.mode === "draw" && !this.isReferencing);
+  }
+
+  /** The strokes the undo button takes back from. */
+  get undoableStrokes(): Stroke[] {
+    return this.drawingReference?.strokes ?? this.strokes;
+  }
+
+  /** Palette index of the next stroke. */
+  get drawColorIndex() {
+    if (this.drawingNumber !== undefined) return this.drawingNumber - 1;
+    return this.isDrawingReference
+      ? this.annotations.nextColorIndex(!this.editing)
+      : this.activeColorIndex;
   }
 
   /** Palette index for the currently composed draft or edited item. */
@@ -124,8 +162,21 @@ export class Session {
   /** What a tap on the screenshot or on an item in the list picks while the text ends in `@`. */
   pickReference(node: number) {
     if (!this.isReferencing) return;
+    this.drawsReference = false;
     this.referencePick = node;
     this.referenceLevel = 0;
+  }
+
+  /** While the text ends in `@`, switches between a drag drawing a new reference and a tap picking a node. */
+  drawReference(draws: boolean) {
+    if (!this.isReferencing) return;
+    this.drawsReference = draws;
+    this.referencePick = undefined;
+  }
+
+  /** Stops strokes from going to the drawing reference, so the next one goes where it would without it. */
+  finishDrawingReference() {
+    this.drawingNumber = undefined;
   }
 
   stepReference(level: number) {
@@ -140,11 +191,23 @@ export class Session {
     this.text = `${this.text.slice(0, -1)}${this.annotations.reference(node).token} `;
   }
 
-  /** Simplifies and appends a freehand stroke to the active item or draft. Returns false when dropped as too short. */
+  /**
+   * Simplifies and appends a freehand stroke to the drawing reference, the active item, or the draft. The first stroke
+   * after Draw is picked while the text ends in `@` makes a new drawing reference and writes its token over the `@`.
+   * Returns false when the stroke is dropped as too short.
+   */
   addStroke(rawPoints: readonly Point[]): boolean {
     const stroke = simplifyStroke(rawPoints);
     if (stroke.length < 2) return false;
-    if (this.editing) {
+    const drawing = this.drawingReference;
+    if (drawing) {
+      this.annotations.redraw(drawing.number, [...drawing.strokes, stroke]);
+    } else if (this.isReferencing && this.drawsReference) {
+      if (!this.editing) this.annotations.reserve();
+      const reference = this.annotations.drawing(stroke);
+      this.text = `${this.text.slice(0, -1)}${reference.token} `;
+      this.drawingNumber = reference.number;
+    } else if (this.editing) {
       this.strokeRevision = [...cloneStrokes(this.strokes), stroke];
     } else {
       this.annotations.reserve();
@@ -153,8 +216,24 @@ export class Session {
     return true;
   }
 
-  /** Removes the last stroke from the active item or draft. */
+  /**
+   * Removes the last stroke from the drawing reference, the active item, or the draft. Taking back a drawing
+   * reference's only stroke removes the reference and puts the `@` back in place of its token.
+   */
   undoStroke(): boolean {
+    const drawing = this.drawingReference;
+    if (drawing) {
+      const kept = drawing.strokes.slice(0, -1);
+      this.annotations.redraw(drawing.number, kept);
+      if (kept.length) return true;
+      const token = `${drawing.token} `;
+      if (this.text.endsWith(token)) {
+        this.text = `${this.text.slice(0, -token.length)}@`;
+        this.drawsReference = true;
+      }
+      this.drawingNumber = undefined;
+      return true;
+    }
     if (this.strokes.length === 0) return false;
     if (this.editing) {
       this.strokeRevision = cloneStrokes(this.strokes.slice(0, -1));
@@ -175,8 +254,9 @@ export class Session {
     return this.editing !== undefined && !strokesEqual(this.strokes, this.editing.strokes);
   }
 
+  /** An item needs text or a drawing. */
   get canSubmit() {
-    if (this.trimmed === "") return false;
+    if (this.trimmed === "" && this.strokes.length === 0) return false;
     if (!this.editing) return true;
     return this.trimmed !== this.editing.text || this.strokesChanged;
   }
@@ -193,9 +273,10 @@ export class Session {
   /**
    * A tap inside an item's box selects that item, so its feedback comes back. Tapping the same spot again drills
    * down to the most specific node. Screens and layers cover everything, so their feedback never captures a tap.
-   * In Draw mode (outside `@` referencing), a tap does nothing.
+   * In Draw mode (outside `@` referencing) and while drawing a reference, a tap does nothing.
    */
   pick(point: Point) {
+    if (this.isDrawingReference) return;
     const id = hitTest(this.capture, point);
     if (this.isReferencing) {
       this.pickReference(id);
@@ -231,6 +312,7 @@ export class Session {
     this.picked = item.target;
     this.level = 0;
     this.editingId = item.id;
+    this.drawingNumber = undefined;
     if (this.editingId !== before) {
       this.revision = undefined;
       this.strokeRevision = undefined;
@@ -247,6 +329,7 @@ export class Session {
   /** Unsaved changes stay while the same item remains edited, such as a second tap on it. */
   private retarget(change: () => void) {
     const before = this.editingId;
+    this.drawingNumber = undefined;
     change();
     const targetId = this.target.id;
     this.editingId =
@@ -260,7 +343,7 @@ export class Session {
 
   submit() {
     const text = this.trimmed;
-    if (!text) return;
+    if (!text && !this.strokes.length) return;
     const strokes = cloneStrokes(this.strokes);
     if (this.editing) {
       this.annotations.update(this.editing.id, text, strokes);
@@ -282,6 +365,8 @@ export class Session {
       this.draft = "";
       this.draftStrokes = [];
       this.referencePick = undefined;
+      this.drawsReference = false;
+      this.drawingNumber = undefined;
       this.annotations.releaseTrailingReservation();
     }
   }

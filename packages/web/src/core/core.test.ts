@@ -421,7 +421,8 @@ test("draw mode ignores taps outside referencing, supports multiple screen drawi
   ).toBe(true);
   expect(session.activeColorIndex).toBe(0);
   expect(session.isTyping).toBe(true);
-  expect(session.canSubmit).toBe(false);
+  // A drawing needs no text.
+  expect(session.canSubmit).toBe(true);
 
   // Typing `@` temporarily allows picking references even in Draw mode.
   session.text = "Move @";
@@ -472,6 +473,63 @@ test("draw mode ignores taps outside referencing, supports multiple screen drawi
     [1, 0, 1],
     [3, 0, 1],
   ]);
+});
+
+test("after Draw in `@` mode, the first stroke writes a drawing reference's token, later strokes extend it until the text changes, and undoing its only stroke brings the `@` back", () => {
+  const session = new Session(captureOf(rowScene()));
+  session.pick({ x: 50, y: 220 });
+  session.text = "Move it @";
+  session.drawReference(true);
+  expect(session.isDrawing).toBe(true);
+  session.pick({ x: 350, y: 220 });
+  expect(session.referenceTarget).toBeUndefined();
+  // The new item holds #1, so the drawing is #2.
+  expect(session.drawColorIndex).toBe(1);
+
+  session.addStroke([
+    { x: 20, y: 30 },
+    { x: 120, y: 30 },
+  ]);
+  expect(session.text).toBe("Move it @2_Drawing ");
+  session.addStroke([
+    { x: 120, y: 30 },
+    { x: 110, y: 40 },
+  ]);
+  expect(session.strokes).toEqual([]);
+  expect(session.drawingReference?.strokes).toHaveLength(2);
+
+  session.undoStroke();
+  session.undoStroke();
+  expect(session.text).toBe("Move it @");
+  expect(session.drawingReference).toBeUndefined();
+  expect(session.isDrawingReference).toBe(true);
+
+  session.addStroke([
+    { x: 20, y: 30 },
+    { x: 120, y: 30 },
+  ]);
+  expect(session.text).toBe("Move it @2_Drawing ");
+  session.text += "here";
+  expect(session.isDrawing).toBe(false);
+  session.submit();
+  const exported = JSON.parse(session.json);
+  expect(exported.items.map((item: { number: number }) => item.number)).toEqual([1]);
+  expect(exported.references).toEqual([
+    {
+      number: 2,
+      token: "@2_Drawing",
+      target: 0,
+      title: "Screen",
+      path: [0],
+      strokes: ["20,30 120,30"],
+    },
+  ]);
+
+  // A tap on the screen itself still references the screen node, not the drawing on it. The new item holds #3.
+  session.text = "@";
+  session.pick({ x: 390, y: 790 });
+  session.insertReference();
+  expect(session.text).toBe("@4_Screen ");
 });
 
 test("multiple text-only screen notes get distinct numbers and edit independently by id", () => {
@@ -618,6 +676,7 @@ test("the shared fixture gives the same answers as on iOS", () => {
       );
       annotations.submit(step.submit, step.on!, strokes);
     } else if (step.reserve) annotations.reserve();
+    else if (step.drawing) annotations.drawing(step.drawing.map(([x, y]) => ({ x: x!, y: y! })));
     else annotations.reference(nodes[step.reference!]!);
   }
   const { expected } = fixture;

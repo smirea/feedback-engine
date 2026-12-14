@@ -326,6 +326,30 @@
           [100, 520]
         ]
       ]
+    },
+    {
+      "reserve": true
+    },
+    {
+      "drawing": [
+        [60, 300],
+        [200, 300],
+        [200, 360]
+      ]
+    },
+    {
+      "submit": "Put it @11_Drawing",
+      "on": 0
+    },
+    {
+      "submit": "",
+      "on": 0,
+      "strokes": [
+        [
+          [300, 600],
+          [350, 650]
+        ]
+      ]
     }
   ],
   "hitTests": [
@@ -604,7 +628,7 @@
   "expected": {
     "hitTests": [6, 4, 1, 15, 17, 2, 5],
     "similar": [[10], [8, 12], [7, 11], [], []],
-    "colorIndexes": [9, 4, 6, 1, 3, 9, 0, 9, 9, 9, 9, 9, 9, 9, 5, 9, 7, 2],
+    "colorIndexes": [12, 4, 6, 1, 3, 12, 0, 12, 12, 12, 12, 12, 12, 12, 5, 12, 7, 2],
     "segments": [
       ["See ", 0],
       ["@2_Row", 2],
@@ -675,6 +699,21 @@
           "title": "Screen",
           "path": [0],
           "strokes": ["320,420 100,420 100,520"]
+        },
+        {
+          "number": 10,
+          "text": "Put it @11_Drawing",
+          "target": 0,
+          "title": "Screen",
+          "path": [0]
+        },
+        {
+          "number": 12,
+          "text": "",
+          "target": 0,
+          "title": "Screen",
+          "path": [0],
+          "strokes": ["300,600 350,650"]
         }
       ],
       "references": [
@@ -709,6 +748,14 @@
           "title": "Button \"Save\"",
           "path": [0, 14, 15, 16],
           "code": "App/EditSheet.swift:8"
+        },
+        {
+          "number": 11,
+          "token": "@11_Drawing",
+          "target": 0,
+          "title": "Screen",
+          "path": [0],
+          "strokes": ["60,300 200,300 200,360"]
         }
       ],
       "context": [
@@ -1191,8 +1238,8 @@
       { "x": 376, "width": 868 }
     ],
     "taskTitle": {
-      "placeholder": "Groceries Feedback: 5 changes",
-      "prompt": "- On Button \"Info\": Make it bigger\n- On Text field \"Title, Milk\": Align with @2_Row and @3_Nope\n- On ListScreen: Move @4_Button left of the title, like @1_Button\n- On Header \"My Lists\": Match @8_Button\n- On Screen: Move @8_Button here"
+      "placeholder": "Groceries Feedback: 7 changes",
+      "prompt": "- On Button \"Info\": Make it bigger\n- On Text field \"Title, Milk\": Align with @2_Row and @3_Nope\n- On ListScreen: Move @4_Button left of the title, like @1_Button\n- On Header \"My Lists\": Match @8_Button\n- On Screen: Move @8_Button here\n- On Screen: Put it @11_Drawing\n- On Screen: (drawing)"
     }
   }
 }

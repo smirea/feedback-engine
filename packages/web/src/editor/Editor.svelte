@@ -10,6 +10,7 @@
     paletteColor,
     Problem,
     Session,
+    strokeBounds,
     strokeCasingAlpha,
     strokeCasingWidth,
     strokeSVGPath,
@@ -89,9 +90,13 @@
       data: target.data ?? nearestComponent(capture, target.id)?.data,
       similar: session.similar,
       mode: session.mode,
-      isDrawing: session.mode === "draw" && !session.isReferencing,
+      isDrawing: session.isDrawing,
+      drawsReference: session.isReferencing && session.drawsReference,
+      drawingReference: session.drawingReference,
       strokes,
+      undoable: session.undoableStrokes.length > 0,
       activeColor: paletteColor(session.activeColorIndex),
+      drawColor: paletteColor(session.drawColorIndex),
       items: session.items.map((item) => {
         const currentStrokes = item.id === editing?.id ? strokes : item.strokes;
         const pureDrawing = item.target === 0 && item.strokes.length > 0;
@@ -111,7 +116,8 @@
       }),
       references: session.visibleReferences.map((reference) => ({
         ...reference,
-        color: paletteColor(session.colorIndex(reference.target)),
+        color: paletteColor(reference.number - 1),
+        bounds: strokeBounds(reference.strokes),
       })),
       editing,
       text: session.text,
@@ -462,7 +468,7 @@
       event.key.toLowerCase() === "z" &&
       lastEdit.kind === "stroke" &&
       lastEdit.itemId === session.editing?.id &&
-      session.strokes.length > 0
+      session.undoableStrokes.length > 0
     ) {
       event.preventDefault();
       act(() => {
@@ -480,6 +486,10 @@
     } else if (showsInfo || showsShare || posting || pending || editing) {
       showsInfo = showsShare = false;
       posting = pending = editing = undefined;
+    } else if (fromEscape && session.drawingReference) {
+      act(() => session.finishDrawingReference());
+    } else if (fromEscape && session.isReferencing && session.drawsReference) {
+      act(() => session.drawReference(false));
     } else if (fromEscape && session.mode === "draw") {
       act(() => {
         session.mode = "select";
@@ -751,12 +761,18 @@
             {/if}
           {/each}
           {#each view.references as reference (reference.number)}
-            <span
-              class="box item"
-              style="{box(capture.nodes[reference.target]!.frame)};--color:{reference.color}"
-            >
-              <span class="tag">{tag(reference)}</span>
-            </span>
+            {#if reference.bounds}
+              <span class="box drawn" style="{box(reference.bounds)};--color:{reference.color}">
+                <span class="tag">{tag(reference)}</span>
+              </span>
+            {:else}
+              <span
+                class="box item"
+                style="{box(capture.nodes[reference.target]!.frame)};--color:{reference.color}"
+              >
+                <span class="tag">{tag(reference)}</span>
+              </span>
+            {/if}
           {/each}
           {#if !view.isDrawing && hover !== undefined && hover !== view.target.id && capture.nodes[hover]!.kind !== "screen"}
             <span class="box hover" style={box(capture.nodes[hover]!.frame)}></span>
@@ -789,6 +805,31 @@
                     <path
                       d={strokeSVGPath(stroke)}
                       stroke={item.color}
+                      stroke-width={strokeWidth}
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    />
+                  {/each}
+                </g>
+              {/if}
+            {/each}
+            {#each view.references as reference (reference.number)}
+              {#if reference.strokes.length}
+                <g>
+                  {#each reference.strokes as stroke, index (index)}
+                    <path
+                      d={strokeSVGPath(stroke)}
+                      stroke="white"
+                      stroke-opacity={strokeCasingAlpha}
+                      stroke-width={strokeCasingWidth}
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    />
+                  {/each}
+                  {#each reference.strokes as stroke, index (index)}
+                    <path
+                      d={strokeSVGPath(stroke)}
+                      stroke={reference.color}
                       stroke-width={strokeWidth}
                       stroke-linecap="round"
                       stroke-linejoin="round"
@@ -833,7 +874,7 @@
               <path
                 bind:this={liveInk}
                 d=""
-                stroke={view.activeColor}
+                stroke={view.drawColor}
                 stroke-width={strokeWidth}
                 stroke-linecap="round"
                 stroke-linejoin="round"
@@ -842,7 +883,7 @@
           </svg>
           {#each view.items as item (item.id)}
             {#if item.pureDrawing && item.badgeCenter}
-              {#if view.mode === "select" && !view.isReferencing}
+              {#if !view.isDrawing && !view.isReferencing}
                 <button
                   type="button"
                   class="drawing-badge"
@@ -868,7 +909,7 @@
                 </span>
               {/if}
             {:else if item.screenNoteIndex >= 0}
-              {#if view.mode === "select" && !view.isReferencing}
+              {#if !view.isDrawing && !view.isReferencing}
                 <button
                   type="button"
                   class="drawing-badge"
@@ -897,7 +938,7 @@
           {/each}
         </div>
       </div>
-      {#if view.strokes.length}
+      {#if view.undoable}
         <button
           type="button"
           class="undo"
@@ -988,11 +1029,35 @@
       {:else}
         <p class="hint">
           {view.mode === "draw"
-            ? "Draw on the screenshot, or type @ to reference an element."
+            ? "Draw on the screenshot, or type @ to reference an element or a drawing."
             : "Click the screenshot to pick a component."}
         </p>
       {/if}
-      {#if view.isReferencing}
+      {#if view.drawingReference}
+        <div class="picker">
+          <span class="picked"
+            >Drawing <span class="token" style="--color:{view.drawColor}"
+              >{tag(view.drawingReference)}</span
+            >. Keep drawing to add to it.</span
+          >
+          <button
+            type="button"
+            class="insert"
+            onmousedown={(event) => event.preventDefault()}
+            onclick={() => act(() => session.finishDrawingReference())}>Done</button
+          >
+        </div>
+      {:else if view.drawsReference}
+        <div class="picker">
+          <span class="picked">@ Draw on the screenshot to reference the drawing</span>
+          <button
+            type="button"
+            class="choice"
+            onmousedown={(event) => event.preventDefault()}
+            onclick={() => act(() => session.drawReference(false))}>Pick instead</button
+          >
+        </div>
+      {:else if view.isReferencing}
         <div class="picker">
           {#if view.referenceTarget}
             <button
@@ -1021,8 +1086,19 @@
             >
           {:else}
             <span class="picked"
-              >@ Click an element{view.items.some((item) => item.target > 0) ? " or an item" : ""} to reference it</span
+              >@ Click an element{view.items.some((item) => item.target > 0) ? " or an item" : ""}, or</span
             >
+            <button
+              type="button"
+              class="insert draw"
+              onmousedown={(event) => event.preventDefault()}
+              onclick={() => act(() => session.drawReference(true))}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
+              </svg>
+              Draw
+            </button>
           {/if}
         </div>
       {/if}
@@ -1076,6 +1152,7 @@
             onmousedown={(event) => event.preventDefault()}
             onclick={() =>
               act(() => {
+                session.finishDrawingReference();
                 session.mode = session.mode === "draw" ? "select" : "draw";
               })}
           >
@@ -1142,7 +1219,9 @@
                           </svg>
                         {/if}
                       </strong>
-                      <span>{item.text}</span>
+                      {#if item.text}<span>{item.text}</span>{:else}<span class="untitled"
+                          >Drawing</span
+                        >{/if}
                     </span>
                   </button>
                   <button
@@ -1783,12 +1862,42 @@
     color: #32ade6;
   }
 
-  .insert {
+  .insert,
+  .choice {
     border: 0;
     border-radius: 999px;
     padding: 6px 14px;
     background: #32ade6;
     font-weight: 600;
+  }
+
+  .insert.draw {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .insert.draw svg {
+    width: 15px;
+    height: 15px;
+  }
+
+  .choice {
+    background: #333336;
+    color: #aeaeb2;
+  }
+
+  .token {
+    border-radius: 3px;
+    padding: 0 4px;
+    background: var(--color);
+    color: white;
+    font-weight: 700;
+  }
+
+  /* No box around a referenced drawing: the box only places its tag on the drawing's top-right corner. */
+  .box.drawn {
+    border: 0;
   }
 
   .compose {
@@ -2019,6 +2128,11 @@
     line-clamp: 2;
     overflow: hidden;
     white-space: pre-line;
+  }
+
+  .summary .untitled {
+    color: #8e8e93;
+    font-style: italic;
   }
 
   .toast {

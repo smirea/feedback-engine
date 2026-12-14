@@ -22,10 +22,12 @@ export function taskTitle(capture: Capture, items: FeedbackItem[]) {
   const prompt = items
     .map(
       (item) =>
-        `- On ${title(capture.nodes[item.target]!)}: ${item.text
-          .split(/[\r\n]+/)
-          .filter(Boolean)
-          .join(" ")}`,
+        `- On ${title(capture.nodes[item.target]!)}: ${
+          item.text
+            .split(/[\r\n]+/)
+            .filter(Boolean)
+            .join(" ") || "(drawing)"
+        }`,
     )
     .join("\n");
   return {

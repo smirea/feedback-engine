@@ -38,7 +38,8 @@ extension Report {
                 .init(
                     number: reference.number, token: reference.token, target: reference.target, title: capture.nodes[reference.target].title,
                     path: capture.path(from: reference.target).reversed().map(\.id),
-                    code: capture.nearestComponent(from: reference.target)?.source?.description
+                    code: capture.nearestComponent(from: reference.target)?.source?.description,
+                    strokes: reference.strokes.isEmpty ? nil : reference.strokes.map(Strokes.format)
                 )
             },
             context: capture.context.map { .init(name: $0.name, value: $0.value) },
@@ -98,6 +99,7 @@ private struct JSONDocument: Encodable {
         let title: String
         let path: [Int]
         let code: String?
+        let strokes: [String]?
     }
 
     struct TreeNode: Encodable {

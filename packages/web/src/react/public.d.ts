@@ -147,8 +147,8 @@ export type FeedbackReport = {
   size: { width: number; height: number };
   visible: Rect;
   environment: { name: string; value: string }[];
-  items: (Pointer & { number: number; text: string })[];
-  references: (Pointer & { number: number; token: string })[];
+  items: (Pointer & { number: number; text: string; strokes?: string[] })[];
+  references: (Pointer & { number: number; token: string; strokes?: string[] })[];
   context: { name: string; value: string }[];
   nodes: {
     id: number;

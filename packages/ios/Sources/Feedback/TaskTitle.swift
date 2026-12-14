@@ -13,7 +13,8 @@ struct TaskTitle: Codable, Equatable, Sendable {
         count = items.count
         prompt = items.map { item in
             let target = capture.nodes[item.target]
-            return "- On \(target.title): \(item.text.split(whereSeparator: \.isNewline).joined(separator: " "))"
+            let text = item.text.split(whereSeparator: \.isNewline).joined(separator: " ")
+            return "- On \(target.title): \(text.isEmpty ? "(drawing)" : text)"
         }.joined(separator: "\n")
     }
 

@@ -311,6 +311,7 @@ function arrange(
   references: Frame[],
   extents: Frame[],
   drawings: (readonly Stroke[] | undefined)[],
+  referenceDrawings: (readonly Stroke[])[],
 ): Arrangement {
   const { margin, column, gutter, spacing, rightColumnPenalty, crossingPenalty, watermark } = cards;
   const shot = {
@@ -322,11 +323,14 @@ function arrange(
   const rightX = shot.x + shot.width + gutter;
   const inShot = (frame: Frame) => ({ ...frame, x: frame.x + shot.x, y: frame.y + shot.y });
   const moved = targets.map(inShot);
-  const movedDrawings = drawings.map((strokes) =>
-    strokes?.length
-      ? strokes.map((stroke) => stroke.map((point) => ({ x: point.x + shot.x, y: point.y + shot.y })))
-      : undefined,
-  );
+  const moveStrokes = (strokes: readonly Stroke[]) =>
+    strokes.map((stroke) => stroke.map((point) => ({ x: point.x + shot.x, y: point.y + shot.y })));
+  const movedDrawings = drawings.map((strokes) => (strokes?.length ? moveStrokes(strokes) : undefined));
+  const referenceObstacles = referenceDrawings.flatMap((strokes): StrokeObstacle[] => {
+    const moved = moveStrokes(strokes);
+    const bounds = strokeBounds(moved);
+    return bounds ? [{ strokes: moved, bounds }] : [];
+  });
   const drawingBounds = movedDrawings.map((strokes) => (strokes ? strokeBounds(strokes) : undefined));
   const drawingObstacles: (StrokeObstacle | undefined)[] = movedDrawings.map((strokes, index) =>
     strokes && drawingBounds[index] ? { strokes, bounds: drawingBounds[index]! } : undefined,
@@ -353,9 +357,12 @@ function arrange(
   for (const index of order) {
     const strokes = movedDrawings[index];
     const bounds = drawingBounds[index];
-    const otherStrokes = drawingObstacles.filter(
-      (obstacle, i): obstacle is StrokeObstacle => i !== index && obstacle !== undefined,
-    );
+    const otherStrokes = [
+      ...drawingObstacles.filter(
+        (obstacle, i): obstacle is StrokeObstacle => i !== index && obstacle !== undefined,
+      ),
+      ...referenceObstacles,
+    ];
     const desiredFor = (isLeft: boolean) => {
       if (strokes && bounds) {
         const facing = extremePointOnStrokes(
@@ -483,7 +490,9 @@ function arrange(
  * environment and every card with no crossing and no taller image, the image drops the other column and keeps only a
  * margin on that side, and of the two sides it takes the one whose paths are shorter in total. A tall capture is cut half the
  * height that was on screen below the lowest box or card, and never shorter than that height, and `shot` is the part
- * that is drawn. `targets`, `references`, `extents`, and `drawings` are in the capture. The layout's frames are in the image.
+ * that is drawn. `references` are the referenced nodes' boxes, and `referenceDrawings` the strokes of each drawing
+ * reference, which curves avoid as they avoid other items' drawings. `targets`, `references`, `extents`, `drawings`, and
+ * `referenceDrawings` are in the capture. The layout's frames are in the image.
  */
 export function place(
   targets: Frame[],
@@ -494,6 +503,7 @@ export function place(
   references: Frame[] = [],
   extents: Frame[] = [],
   drawings: (readonly Stroke[] | undefined)[] = [],
+  referenceDrawings: (readonly Stroke[])[] = [],
 ): Layout {
   const build = (columns: Columns) =>
     arrange(
@@ -506,6 +516,7 @@ export function place(
       references,
       extents,
       drawings,
+      referenceDrawings,
     );
   const both = build("both");
   const single = [build("left"), build("right")]

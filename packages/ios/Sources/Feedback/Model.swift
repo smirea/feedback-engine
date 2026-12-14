@@ -151,11 +151,13 @@ struct FeedbackItem: Identifiable, Hashable, Sendable {
     }
 }
 
-/// A node that feedback text points at with a token such as `@1_Dialog`.
+/// What feedback text points at with a token such as `@1_Dialog`: a node, or a freehand drawing
+/// such as `@2_Drawing`, which sits on node 0 and carries its strokes.
 struct Reference: Hashable, Sendable {
     let number: Int
     let target: Node.ID
     let token: String
+    var strokes: [Stroke] = []
 
     var tag: String { "@\(number)" }
 }
@@ -170,6 +172,7 @@ struct Annotations: Sendable {
     private enum Slot: Equatable, Sendable {
         case node(Node.ID)
         case item(FeedbackItem.ID)
+        case drawing(UUID)
         case reserved
     }
 
@@ -184,6 +187,12 @@ struct Annotations: Sendable {
     func draftColorIndex(for target: Node.ID) -> Int {
         if target > 0, let existing = marked.firstIndex(of: .node(target)) { return existing }
         return marked.firstIndex(of: .reserved) ?? marked.count
+    }
+
+    /// The color index the next new slot takes, after the reservation a new item makes first when
+    /// `reserving`.
+    func nextColorIndex(reserving: Bool) -> Int {
+        marked.count + (reserving && !marked.contains(.reserved) ? 1 : 0)
     }
 
     /// The node's number, or the one it would take next.
@@ -251,13 +260,34 @@ struct Annotations: Sendable {
 
     /// The node's reference. A node referenced again gets the same one.
     mutating func reference(_ node: Node) -> Reference {
-        if let reference = references.first(where: { $0.target == node.id }) { return reference }
+        if let reference = references.first(where: { $0.target == node.id && $0.strokes.isEmpty }) { return reference }
         let words = node.name.split { !($0.isLetter || $0.isNumber) }.joined(separator: "_")
         mark(node.id)
         let number = number(of: node.id)
         let reference = Reference(number: number, target: node.id, token: "@\(number)_\(words.isEmpty ? "Node" : words)")
         references.append(reference)
         return reference
+    }
+
+    /// A new drawing reference on node 0, with the next number. Every drawing is its own reference.
+    mutating func drawing(_ stroke: Stroke) -> Reference {
+        marked.append(.drawing(UUID()))
+        let number = marked.count
+        let reference = Reference(number: number, target: 0, token: "@\(number)_Drawing", strokes: [stroke])
+        references.append(reference)
+        return reference
+    }
+
+    /// Replaces a drawing reference's strokes. Without strokes it is gone, and its number is free
+    /// again when it was the last.
+    mutating func redraw(_ number: Int, strokes: [Stroke]) {
+        guard let index = references.firstIndex(where: { $0.number == number }), !references[index].strokes.isEmpty else { return }
+        if !strokes.isEmpty {
+            references[index].strokes = strokes
+            return
+        }
+        references.remove(at: index)
+        if marked.count == number { marked.removeLast() }
     }
 
     private mutating func mark(_ node: Node.ID) {

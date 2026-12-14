@@ -9,8 +9,11 @@ export type FeedbackItem = {
   strokes: Stroke[];
 };
 
-/** A node that feedback text points at with a token such as `@1_Dialog`. */
-export type Reference = { number: number; target: number; token: string };
+/**
+ * What feedback text points at with a token such as `@1_Dialog`: a node, or a freehand drawing such as `@2_Drawing`,
+ * which sits on node 0 and carries its strokes.
+ */
+export type Reference = { number: number; target: number; token: string; strokes: Stroke[] };
 
 export type Segment = { text: string; reference?: Reference };
 
@@ -27,8 +30,8 @@ export class Annotations {
   items: FeedbackItem[] = [];
   references: Reference[] = [];
   /**
-   * Occupied number slots in order: a node id (`number`) for component/element targets and references, an item id
-   * (`string`) for Screen-level items, or `undefined` for the slot held by a draft in progress.
+   * Occupied number slots in order: a node id (`number`) for component/element targets and references, an id
+   * (`string`) for Screen-level items and drawing references, or `undefined` for the slot held by a draft in progress.
    */
   private marked: (number | string | undefined)[] = [];
 
@@ -45,6 +48,11 @@ export class Annotations {
     }
     const held = this.marked.indexOf(undefined);
     return held !== -1 ? held : this.marked.length;
+  }
+
+  /** The color index the next new slot takes, after the reservation a new item makes first when `reserving`. */
+  nextColorIndex(reserving: boolean) {
+    return this.marked.length + (reserving && !this.marked.includes(undefined) ? 1 : 0);
   }
 
   /** The node's number, or the one it would take next. */
@@ -129,7 +137,9 @@ export class Annotations {
 
   /** The node's reference. A node referenced again gets the same one. */
   reference(node: Node): Reference {
-    const existing = this.references.find((reference) => reference.target === node.id);
+    const existing = this.references.find(
+      (reference) => reference.target === node.id && !reference.strokes.length,
+    );
     if (existing) return existing;
     const words = node.name
       .split(/[^\p{L}\p{N}]+/u)
@@ -137,9 +147,35 @@ export class Annotations {
       .join("_");
     this.mark(node.id);
     const number = this.number(node.id);
-    const reference = { number, target: node.id, token: `@${number}_${words || "Node"}` };
+    const reference = {
+      number,
+      target: node.id,
+      token: `@${number}_${words || "Node"}`,
+      strokes: [],
+    };
     this.references.push(reference);
     return reference;
+  }
+
+  /** A new drawing reference on node 0, with the next number. Every drawing is its own reference. */
+  drawing(stroke: Stroke): Reference {
+    this.marked.push(crypto.randomUUID());
+    const number = this.marked.length;
+    const reference = { number, target: 0, token: `@${number}_Drawing`, strokes: [cloneStrokes([stroke])[0]!] };
+    this.references.push(reference);
+    return reference;
+  }
+
+  /** Replaces a drawing reference's strokes. Without strokes it is gone, and its number is free again when it was the last. */
+  redraw(number: number, strokes: Stroke[]) {
+    const reference = this.references.find((candidate) => candidate.number === number);
+    if (!reference?.strokes.length) return;
+    if (strokes.length) {
+      reference.strokes = cloneStrokes(strokes);
+      return;
+    }
+    this.references = this.references.filter((candidate) => candidate !== reference);
+    if (this.marked.length === number) this.marked.pop();
   }
 
   private mark(node: number) {

@@ -30,7 +30,7 @@ export type FeedbackReport = {
   visible: Rect;
   environment: { name: string; value: string }[];
   items: (Pointer & { number: number; text: string; strokes?: string[] })[];
-  references: (Pointer & { number: number; token: string })[];
+  references: (Pointer & { number: number; token: string; strokes?: string[] })[];
   context: { name: string; value: string }[];
   nodes: {
     id: number;
@@ -71,6 +71,7 @@ export function report(capture: Capture, annotations: Annotations): FeedbackRepo
       number: reference.number,
       token: reference.token,
       ...pointer(reference.target),
+      strokes: reference.strokes.length ? reference.strokes.map(formatStroke) : undefined,
     })),
     context: capture.context.map(({ name, value }) => ({ name, value })),
     nodes: capture.nodes.map((node) => ({

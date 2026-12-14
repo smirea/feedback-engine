@@ -155,17 +155,16 @@ private struct ScreenshotCanvas: View {
             let scale = max(min(widthFit, (proxy.size.height - panelHeight - 16) / capture.visible.height), widthFit / 2, 0.05)
             let size = CGSize(width: capture.screen.width * scale, height: capture.screen.height * scale)
             let bottom = max(proxy.frame(in: .global).maxY - panelTop, panelHeight) + 8
-            let isDrawing = session.mode == .draw && !session.isReferencing
             ZoomableScroll(
                 contentSize: size, top: 8, bottom: bottom, initialOffset: capture.visible.minY * scale, zoom: zoom,
-                isDrawing: isDrawing, scale: scale, captureSize: capture.screen,
-                activeColor: Palette.uiColor(session.activeColorIndex),
+                isDrawing: session.isDrawing, scale: scale, captureSize: capture.screen,
+                activeColor: Palette.uiColor(session.drawColorIndex),
                 liveStroke: liveStroke,
                 onCommitStroke: { session.addStroke($0) },
                 content: canvas(size: size, scale: scale).dynamicTypeSize(dynamicTypeSize)
             )
             .overlay(alignment: .bottomTrailing) {
-                if !session.strokes.isEmpty {
+                if !session.undoableStrokes.isEmpty {
                     Button {
                         session.undoStroke()
                     } label: {
@@ -192,7 +191,7 @@ private struct ScreenshotCanvas: View {
         let target = session.target
         let zoom = zoom.scale
         let screenBounds = CGRect(origin: .zero, size: capture.screen)
-        let isDrawing = session.mode == .draw && !session.isReferencing
+        let isDrawing = session.isDrawing
         let screenNoteIDs = session.items.filter { $0.target == 0 && $0.strokes.isEmpty }.map(\.id)
         return ZStack(alignment: .topLeading) {
             Image(decorative: capture.image, scale: capture.scale)
@@ -206,8 +205,8 @@ private struct ScreenshotCanvas: View {
                     BoxOutline(frame: capture.nodes[item.target].frame, scale: scale, zoom: zoom, color: Palette.color(item.number - 1))
                 }
             }
-            ForEach(session.visibleReferences, id: \.self) { reference in
-                BoxOutline(frame: capture.nodes[reference.target].frame, scale: scale, zoom: zoom, color: Palette.color(session.colorIndex(of: reference.target)))
+            ForEach(session.visibleReferences.filter(\.strokes.isEmpty), id: \.self) { reference in
+                BoxOutline(frame: capture.nodes[reference.target].frame, scale: scale, zoom: zoom, color: Palette.color(reference.number - 1))
             }
             if target.kind != .screen {
                 BoxOutline(frame: target.frame, scale: scale, zoom: zoom, color: .yellow, lineWidth: 2)
@@ -224,6 +223,9 @@ private struct ScreenshotCanvas: View {
             if session.editing == nil && !session.strokes.isEmpty {
                 StrokesOverlay(strokes: session.strokes, scale: scale, color: Palette.color(session.activeColorIndex))
             }
+            ForEach(session.visibleReferences.filter { !$0.strokes.isEmpty }, id: \.self) { reference in
+                StrokesOverlay(strokes: reference.strokes, scale: scale, color: Palette.color(reference.number - 1))
+            }
             LiveStrokeView(host: liveStroke)
                 .frame(width: size.width, height: size.height)
                 .allowsHitTesting(false)
@@ -237,7 +239,7 @@ private struct ScreenshotCanvas: View {
                             center: CGPoint(x: center.x * scale, y: center.y * scale),
                             zoom: zoom,
                             isActive: item.id == session.editing?.id,
-                            interactive: session.mode == .select && !session.isReferencing,
+                            interactive: !isDrawing && !session.isReferencing,
                             label: "Edit item \(item.number), drawing"
                         ) {
                             session.editItem(item.id)
@@ -250,7 +252,7 @@ private struct ScreenshotCanvas: View {
                         center: CGPoint(x: (10 + CGFloat(noteIndex) * 22) / zoom, y: 10 / zoom),
                         zoom: zoom,
                         isActive: item.id == session.editing?.id,
-                        interactive: session.mode == .select && !session.isReferencing,
+                        interactive: !isDrawing && !session.isReferencing,
                         label: "Edit item \(item.number), \(capture.nodes[item.target].title)"
                     ) {
                         session.editItem(item.id)
@@ -260,7 +262,8 @@ private struct ScreenshotCanvas: View {
                 }
             }
             ForEach(session.visibleReferences, id: \.self) { reference in
-                BoxTag(frame: capture.nodes[reference.target].frame, scale: scale, zoom: zoom, color: Palette.color(session.colorIndex(of: reference.target)), tag: reference.tag)
+                let frame = Strokes.bounds(of: reference.strokes) ?? capture.nodes[reference.target].frame
+                BoxTag(frame: frame, scale: scale, zoom: zoom, color: Palette.color(reference.number - 1), tag: reference.tag)
             }
         }
         .frame(width: size.width, height: size.height)
@@ -718,11 +721,11 @@ private struct TargetPanel: View {
             if session.path.count > 1 {
                 Chain(session: session)
             } else {
-                Text(session.mode == .draw ? "Draw on the screenshot, or type @ to reference an element." : "Tap the screenshot to pick a component.")
+                Text(session.mode == .draw ? "Draw on the screenshot, or type @ to reference an element or a drawing." : "Tap the screenshot to pick a component.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
-            if session.isReferencing {
+            if session.isReferencing || session.drawingReference != nil {
                 ReferencePicker(session: session)
             }
             HStack(alignment: .bottom, spacing: 8) {
@@ -750,6 +753,7 @@ private struct TargetPanel: View {
                         clear("Clear feedback")
                     }
                     Button {
+                        session.finishDrawingReference()
                         session.mode = session.mode == .draw ? .select : .draw
                     } label: {
                         Image(systemName: "pencil")
@@ -802,14 +806,42 @@ private struct TargetPanel: View {
     }
 }
 
-/// Shown while the text ends in `@`: a hint until a tap picks a node, then that node with buttons to
-/// move up or down its path and to insert it.
+/// Shown while the text ends in `@`: a hint and a Draw button until a tap picks a node, then that
+/// node with buttons to move up or down its path and to insert it. After Draw, a drag draws the
+/// reference, and the first stroke writes its token, then later strokes add to it until Done.
 private struct ReferencePicker: View {
     let session: Session
 
     var body: some View {
         HStack(spacing: 8) {
-            if let node = session.referenceTarget {
+            if let drawing = session.drawingReference {
+                Text(drawing.tag)
+                    .font(.caption.bold())
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 4)
+                    .frame(minHeight: 18)
+                    .background(Palette.color(drawing.number - 1), in: RoundedRectangle(cornerRadius: 3))
+                    .accessibilityLabel("Drawing \(drawing.tag)")
+                Text("Keep drawing to add to it.")
+                    .font(.subheadline)
+                    .foregroundStyle(.cyan)
+                    .lineLimit(2)
+                Spacer(minLength: 0)
+                Button("Done") { session.finishDrawingReference() }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .tint(.cyan)
+                    .font(.subheadline.weight(.semibold))
+            } else if session.drawsReference {
+                Label("Draw on the screenshot to reference the drawing", systemImage: "at")
+                    .font(.subheadline)
+                    .foregroundStyle(.cyan)
+                Spacer(minLength: 0)
+                Button("Pick instead") { session.drawReference(false) }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .font(.subheadline.weight(.semibold))
+            } else if let node = session.referenceTarget {
                 let path = session.referencePath
                 let level = min(session.referenceLevel, path.count - 1)
                 Button("Select parent", systemImage: "chevron.up") { session.stepReference(to: level + 1) }
@@ -829,10 +861,15 @@ private struct ReferencePicker: View {
                     .tint(.cyan)
                     .font(.subheadline.weight(.semibold))
             } else {
-                Label(session.items.contains { $0.target > 0 } ? "Tap an element or an item to reference it" : "Tap an element to reference it", systemImage: "at")
+                Label(session.items.contains { $0.target > 0 } ? "Tap an element or an item, or" : "Tap an element, or", systemImage: "at")
                     .font(.subheadline)
                     .foregroundStyle(.cyan)
                 Spacer(minLength: 0)
+                Button("Draw", systemImage: "pencil") { session.drawReference(true) }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .tint(.cyan)
+                    .font(.subheadline.weight(.semibold))
             }
         }
         .buttonStyle(.bordered)
@@ -908,7 +945,11 @@ private struct ItemList: View {
                                 .accessibilityHidden(true)
                         }
                     }
-                    Text(item.text).font(.subheadline).lineLimit(2)
+                    if item.text.isEmpty {
+                        Text("Drawing").font(.subheadline).italic().foregroundStyle(.secondary)
+                    } else {
+                        Text(item.text).font(.subheadline).lineLimit(2)
+                    }
                 }
                 Spacer(minLength: 0)
             }
