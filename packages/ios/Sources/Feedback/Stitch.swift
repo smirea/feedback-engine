@@ -29,13 +29,17 @@ enum Stitch {
     /// band and ends on screen holds the scroll view, even when its frame changed while scrolling,
     /// so it stretches with the band. `layers` are read at the first step and stretch or move the
     /// same way, so a sheet whose list is captured grows with it and keeps covering the screen.
-    static func scene(screen: CGSize, height: CGFloat, viewport: ClosedRange<CGFloat>, layers: [RawScene.Layer], steps: [ScrollStep]) -> RawScene {
+    static func scene(
+        screen: CGSize, height: CGFloat, viewport: ClosedRange<CGFloat>, layers: [RawScene.Layer], steps: [ScrollStep],
+        sideControls: [CGRect] = [], visibleY: CGFloat = 0
+    ) -> RawScene {
         let extra = height - screen.height
         let end = viewport.upperBound + extra
         func spans(_ frame: CGRect) -> Bool {
             frame.minY <= viewport.lowerBound + 0.5 && frame.maxY >= viewport.upperBound - 0.5 && frame.maxY <= screen.height + 0.5
         }
         func chrome(_ frame: CGRect) -> CGRect {
+            if sideControls.contains(where: { $0.contains(frame) }) { return frame.offsetBy(dx: 0, dy: visibleY) }
             if frame.minY >= viewport.upperBound - 0.5 { return frame.offsetBy(dx: 0, dy: extra) }
             if spans(frame) { return CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: frame.height + extra) }
             return frame

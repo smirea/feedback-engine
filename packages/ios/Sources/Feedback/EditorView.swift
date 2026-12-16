@@ -150,9 +150,10 @@ private struct ScreenshotCanvas: View {
         GeometryReader { proxy in
             let capture = session.capture
             let widthFit = (proxy.size.width - 24) / capture.screen.width
-            // Smaller than half the width, the screenshot is too small to tap. It scrolls behind
-            // the panel instead.
-            let scale = max(min(widthFit, (proxy.size.height - panelHeight - 16) / capture.visible.height), widthFit / 2, 0.05)
+            // Keep small targets tappable, but don't force a cover-screen capture to fill half
+            // the unfolded display at the expense of the rows at the bottom.
+            let minimumScale = min(widthFit, 1) / 2
+            let scale = max(min(widthFit, (proxy.size.height - panelHeight - 16) / capture.visible.height), minimumScale, 0.05)
             let size = CGSize(width: capture.screen.width * scale, height: capture.screen.height * scale)
             let bottom = max(proxy.frame(in: .global).maxY - panelTop, panelHeight) + 8
             ZoomableScroll(
@@ -364,7 +365,6 @@ private struct ZoomableScroll<Content: View>: UIViewRepresentable {
         scroll.contentInsetAdjustmentBehavior = .never
         scroll.showsHorizontalScrollIndicator = false
         scroll.backgroundColor = .clear
-        scroll.pendingOffset = initialOffset
         let host = context.coordinator.host
         host.view.backgroundColor = .clear
         host.sizingOptions = []
@@ -384,11 +384,16 @@ private struct ZoomableScroll<Content: View>: UIViewRepresentable {
         host.rootView = content
         if scroll.baseSize != contentSize {
             let zoom = scroll.zoomScale
+            // The panel's first measurement and folding the device both change the canvas scale.
+            // Keep the same screenshot point at the top instead of keeping the old pixel offset.
+            let offset = scroll.pendingOffset ?? (scroll.contentOffset.y + scroll.contentInset.top)
+            let scaledOffset = scroll.baseSize.height > 0 ? offset * contentSize.height / scroll.baseSize.height : initialOffset
             scroll.zoomScale = 1
             host.view.frame = CGRect(origin: .zero, size: contentSize)
             scroll.contentSize = contentSize
             scroll.baseSize = contentSize
             scroll.zoomScale = zoom
+            scroll.pendingOffset = scaledOffset
         }
         coordinator.updateDrawing(on: scroll, enabled: isDrawing)
         scroll.margins = (top, bottom)

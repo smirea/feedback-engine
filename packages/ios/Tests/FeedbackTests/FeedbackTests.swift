@@ -203,6 +203,23 @@ private final class Store {
     """)
 }
 
+@Test func sideControlsAreSelectableOnlyWhereFeedbackWasTriggered() {
+    let tabs = CGRect(x: 340, y: 640, width: 48, height: 144)
+    let bar = component("Tabs", tabs)
+    let button = RawScene.Element(layer: 0, role: "Button", label: "Settings", frame: CGRect(x: 342, y: 730, width: 44, height: 44))
+    let steps = [CGFloat(0), 600, 1200].map {
+        ScrollStep(shift: $0, band: 100...720, components: [bar], scrolling: [], content: [], elements: [button])
+    }
+    let capture = capture(Stitch.scene(
+        screen: screen, height: 2000, viewport: 100...720, layers: [screenLayer], steps: steps,
+        sideControls: [tabs], visibleY: 450
+    ))
+    let picked = capture.hitTest(CGPoint(x: 364, y: 1200))
+    #expect(titles(capture.path(from: picked)) == ["Button \"Settings\"", "Tabs", "Screen"])
+    #expect(capture.hitTest(CGPoint(x: 364, y: 750)) == 0)
+    #expect(capture.hitTest(CGPoint(x: 364, y: 1950)) == 0)
+}
+
 @Test func jsonExportHoldsTheItemsAndTheWholeTree() throws {
     let list = UUID()
     let scene = RawScene(

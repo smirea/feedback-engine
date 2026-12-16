@@ -75,7 +75,7 @@ enum Capturer {
             let cover = coverWindow(scene: scene, frame: reference.frame, image: shot)
             defer { cover.isHidden = true }
             let full = await AutomationAccessibility.whileEnabled {
-                await fullLength(scrollView, roots: sources.map(\.view), layers: layers, windows: windows, reference: reference, format: format)
+                await fullLength(scrollView, roots: sources.map(\.view), layers: layers, windows: windows, reference: reference, format: format, shot: shot)
             }
             guard let image = full.image.cgImage else { return nil }
             return Capture(
@@ -190,6 +190,31 @@ enum Capturer {
         return window
     }
 
+    /// On iPhone Duo the scroll view extends under the vertical bar. Keep the controls separate
+    /// so full-width backgrounds and section headers can still scroll behind them.
+    private static func sideControls(in window: UIWindow, excluding scrollView: UIScrollView) -> (bars: [UIView], frames: [CGRect]) {
+        let safe = window.safeAreaLayoutGuide.layoutFrame
+        guard safe.width < window.bounds.width else { return ([], []) }
+        var bars: [UIView] = []
+        var frames: [CGRect] = []
+        func visit(_ view: UIView, bar: UIView?) {
+            guard view !== scrollView, !view.isHidden, view.alpha > 0.01 else { return }
+            // Hiding the buttons alone leaves glass circles in the full-window bar container.
+            let bar = bar ?? (String(describing: type(of: view)).contains("FloatingBarContainerView") ? view : nil)
+            if let bar {
+                let frame = view.convert(view.bounds, to: window)
+                if (frame.maxX <= safe.minX || frame.minX >= safe.maxX), !frame.isEmpty, window.bounds.contains(frame) {
+                    if bars.last !== bar { bars.append(bar) }
+                    frames.append(frame)
+                    return
+                }
+            }
+            for child in view.subviews { visit(child, bar: bar) }
+        }
+        visit(window, bar: nil)
+        return (bars, frames)
+    }
+
     /// Scrolls to the top, or partway down when the content is longer than the limit, then one
     /// viewport at a time to the end, keeping the newly revealed strip of each step. Lazy
     /// containers only build rows near the viewport, so each step reads its own components and
@@ -198,11 +223,12 @@ enum Capturer {
     /// that reaches the limit ends between two rows, scrolled so the last row meets the bottom bars.
     private static func fullLength(
         _ scrollView: UIScrollView, roots: [UIView], layers sceneLayers: [RawScene.Layer], windows: [UIWindow], reference: UIWindow,
-        format: UIGraphicsImageRendererFormat
+        format: UIGraphicsImageRendererFormat, shot: UIImage
     ) async -> (image: UIImage, scene: RawScene, visible: CGRect) {
         let space = reference as any UICoordinateSpace
         let bounds = reference.bounds
         let original = scrollView.contentOffset
+        let (bars, controlFrames) = sideControls(in: reference, excluding: scrollView)
         let showsIndicator = scrollView.showsVerticalScrollIndicator
         scrollView.showsVerticalScrollIndicator = false
         defer { scrollView.showsVerticalScrollIndicator = showsIndicator }
@@ -279,7 +305,10 @@ enum Capturer {
             return trimmed(band(), by: floating, footers: scrollView.contentOffset.y < maxOffset() - 0.5)
         }
         func render(_ rect: CGRect, scrollViewOnTop: Bool) -> UIImage {
-            UIGraphicsImageRenderer(bounds: rect, format: format).image { _ in
+            let visibleBars = bars.filter { !$0.layer.isHidden }
+            for bar in visibleBars { bar.layer.isHidden = true }
+            defer { for bar in visibleBars { bar.layer.isHidden = false } }
+            return UIGraphicsImageRenderer(bounds: rect, format: format).image { _ in
                 for window in windows { window.drawHierarchy(in: window.convert(window.bounds, to: space), afterScreenUpdates: true) }
                 if scrollViewOnTop { scrollView.drawHierarchy(in: scrollView.convert(scrollView.bounds, to: space), afterScreenUpdates: true) }
             }
@@ -400,6 +429,7 @@ enum Capturer {
 
         let height = covered + bounds.height - first.upperBound
         let size = CGSize(width: bounds.width, height: height)
+        let visible = CGRect(x: 0, y: min(max(original.y - top, 0), height - bounds.height), width: bounds.width, height: bounds.height)
         let image = UIGraphicsImageRenderer(size: size, format: format).image { context in
             (scrollView.backgroundColor ?? .systemBackground).resolvedColor(with: reference.traitCollection).setFill()
             context.fill(CGRect(origin: .zero, size: size))
@@ -415,11 +445,26 @@ enum Capturer {
             firstImage.draw(at: .zero)
             context.cgContext.restoreGState()
             for strip in strips { strip.image.draw(at: CGPoint(x: columns.minX, y: strip.y)) }
+            context.cgContext.saveGState()
             context.cgContext.clip(to: CGRect(x: 0, y: covered, width: size.width, height: height - covered))
             lastImage.draw(at: CGPoint(x: 0, y: covered - first.upperBound))
+            context.cgContext.restoreGState()
+            if !controlFrames.isEmpty {
+                context.cgContext.translateBy(x: 0, y: visible.minY)
+                // The corners outside each capsule can contain a pinned header or bottom bar.
+                for frame in controlFrames {
+                    let radius = min(frame.width, frame.height) / 2
+                    context.cgContext.addPath(CGPath(roundedRect: frame, cornerWidth: radius, cornerHeight: radius, transform: nil))
+                }
+                context.cgContext.clip()
+                shot.draw(at: .zero)
+            }
         }
-        let visible = CGRect(x: 0, y: min(max(original.y - top, 0), height - bounds.height), width: bounds.width, height: bounds.height)
-        return (image, Stitch.scene(screen: bounds.size, height: height, viewport: first, layers: sceneLayers, steps: steps), visible)
+        let scene = Stitch.scene(
+            screen: bounds.size, height: height, viewport: first, layers: sceneLayers, steps: steps,
+            sideControls: controlFrames, visibleY: visible.minY
+        )
+        return (image, scene, visible)
     }
 
     /// Polls until the element count holds steady. The first capture in a process stalls the main

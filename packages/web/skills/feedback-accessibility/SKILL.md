@@ -87,7 +87,8 @@ Do this after changing a screen, in a Debug simulator build with realistic data:
 2. Export the tree: add one item, then **Share › JSON**. The file is written when the share sheet opens. Read it from the app's data container, not the pasteboard: `"$(xcrun simctl get_app_container <udid> <bundle id> data)/tmp/feedback.json"`.
 3. [Replay every tap](#replay-every-tap) on the export.
 4. Spot-check with real taps on the regions you changed: every card, a chart's mark and its empty plot area, a row, and the key values. Read the selection title under the screenshot. Check targets before adding any feedback, or tap twice inside a numbered box, since a first tap there selects the item instead of the smallest node. The canvas is a scaled screenshot, so convert app points with its frame: the element named `Screenshot` inside the scroll area of the same name, from `agent-device snapshot -i --json`. With agent-device, press the converted point with `--settle`. The diff it prints has the new selection title. Press the title to show its `file:line` and data in a popover.
-5. Check that VoiceOver output didn't get worse: agent-device's snapshot lists the elements VoiceOver reads.
+5. On iPhone Duo, start feedback partway down a long list. Check that the side controls appear once beside the rows you were viewing and that tapping a tab in the screenshot selects that tab.
+6. Check that VoiceOver output didn't get worse: agent-device's snapshot lists the elements VoiceOver reads.
 
 Agent-device's XCTest runner turns accessibility on for the whole simulator, which is the same state a capture switches on, so its snapshots are a fair preview of the elements. The tags only show up in a capture.
 
