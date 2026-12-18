@@ -59,7 +59,8 @@ public enum Feedback {
 
     /// The Share menu entries that also get a button beside Share, by name, in this order:
     /// `"ProcrastiMate"` or a webhook's `name`. A name the menu does not list is skipped. When `nil`,
-    /// the first two of ProcrastiMate and the webhooks get one. `[]` gives none.
+    /// the first two of ProcrastiMate and the webhooks get one. `[]` gives none. The first available
+    /// pinned destination is the primary toolbar action. Without one, Share is primary.
     public static var pinned: [String]?
 
     /// Posted in-process when Feedback writes a post into ProcrastiMate's shared App Group inbox,

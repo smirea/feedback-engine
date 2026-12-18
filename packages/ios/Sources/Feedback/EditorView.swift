@@ -3,7 +3,7 @@ import SwiftUI
 import UIKit
 
 struct EditorView: View {
-    /// Past this size the header wraps and the panel leaves no room for the screenshot.
+    /// Past this size the panel leaves no room for the screenshot.
     static let largestTextSize = DynamicTypeSize.xxxLarge
 
     @Bindable var session: Session
@@ -21,9 +21,8 @@ struct EditorView: View {
     @FocusState private var composing: Bool
 
     var body: some View {
-        ZStack(alignment: .bottom) {
-            VStack(spacing: 0) {
-                header
+        NavigationStack {
+            ZStack(alignment: .bottom) {
                 ScreenshotCanvas(session: session, panelHeight: panelHeight, panelTop: panelTop)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .overlay(alignment: .top) {
@@ -73,61 +72,77 @@ struct EditorView: View {
                         }
                     }
                     .animation(.snappy, value: session.toast)
+                    .ignoresSafeArea(.keyboard)
+                TargetPanel(session: session, composing: $composing, maxFieldHeight: height * 0.6)
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+                        if panelHeight == 0 { panelHeight = $0.height }
+                        panelTop = $0.minY
+                    }
             }
-            .ignoresSafeArea(.keyboard)
-            TargetPanel(session: session, composing: $composing, maxFieldHeight: height * 0.6)
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
-                    if panelHeight == 0 { panelHeight = $0.height }
-                    panelTop = $0.minY
-                }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+            .background(Color(white: 0.08).ignoresSafeArea())
+            .alert("Discard feedback?", isPresented: $confirmsClose) {
+                Button("Discard", role: .destructive, action: dismiss)
+                Button("Keep Editing", role: .cancel) {}
+            } message: {
+                let count = session.unshared.count
+                Text(count == 0 ? "Closing discards the feedback you're typing." : "Closing discards \(Self.items(count)) you haven't shared.")
+            }
+            .navigationTitle("Feedback")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { actions }
         }
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
-        .background(Color(white: 0.08).ignoresSafeArea())
         .preferredColorScheme(.dark)
         .dynamicTypeSize(...EditorView.largestTextSize)
-        .alert("Discard feedback?", isPresented: $confirmsClose) {
-            Button("Discard", role: .destructive, action: dismiss)
-            Button("Keep Editing", role: .cancel) {}
-        } message: {
-            let count = session.unshared.count
-            Text(count == 0 ? "Closing discards the feedback you're typing." : "Closing discards \(Self.items(count)) you haven't shared.")
-        }
     }
 
-    private var header: some View {
-        HStack(spacing: 4) {
+    @ToolbarContentBuilder
+    private var actions: some ToolbarContent {
+        let pinned = ShareTarget.pinned
+        ToolbarItem(placement: .cancellationAction) {
             Button("Close", systemImage: "xmark") {
                 if session.isTyping || !session.unshared.isEmpty { confirmsClose = true } else { dismiss() }
             }
-                .labelStyle(.iconOnly)
-                .frame(width: 44, height: 44)
-            Spacer()
-            Text("Feedback").font(.headline).lineLimit(1).minimumScaleFactor(0.6)
-            Spacer()
-            ShareMenu(share: share, newWebhook: newWebhook)
-                .labelStyle(.iconOnly)
-                .frame(width: 44, height: 44)
-                .disabled(session.items.isEmpty)
-            ForEach(ShareTarget.pinned, id: \.self) { target in
-                Button {
-                    composing = false
-                    share(target)
-                } label: {
-                    if let image = target.image {
-                        image.resizable().scaledToFit().frame(width: 30, height: 30)
-                    } else {
-                        Image(systemName: target.systemImage)
-                    }
+        }
+        if !pinned.isEmpty {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                shareMenu
+                // Disable the group together. Individual toolbar items in a ForEach can stay
+                // disabled after the keyboard sends them to overflow and back.
+                ForEach(pinned.dropFirst(), id: \.self) { target in
+                    destination(target)
                 }
-                .frame(width: 44, height: 44)
-                .accessibilityLabel(target.title)
                 .disabled(session.items.isEmpty)
             }
         }
-        .font(.title2.weight(.medium))
-        .buttonStyle(.borderless)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 2)
+        ToolbarItem(placement: mainPlacement) {
+            if let first = pinned.first {
+                destination(first).disabled(session.items.isEmpty)
+            } else {
+                shareMenu
+            }
+        }
+    }
+
+    private var shareMenu: some View {
+        ShareMenu(share: share, newWebhook: newWebhook)
+            .disabled(session.items.isEmpty)
+    }
+
+    private var mainPlacement: ToolbarItemPlacement {
+        #if compiler(>=6.4)
+        if #available(iOS 27, *) { return .topBarPinnedTrailing }
+        #endif
+        return .primaryAction
+    }
+
+    private func destination(_ target: ShareTarget) -> some View {
+        Button {
+            composing = false
+            share(target)
+        } label: {
+            target.label
+        }
     }
 
     private static func items(_ count: Int) -> String {
@@ -1145,6 +1160,16 @@ private struct TargetInfo: View {
     }
 }
 
+private extension ShareTarget {
+    @ViewBuilder var label: some View {
+        if let image {
+            Label { Text(title) } icon: { image }
+        } else {
+            Label(title, systemImage: systemImage)
+        }
+    }
+}
+
 private struct ShareMenu: View {
     let share: (ShareTarget) -> Void
     let newWebhook: () -> Void
@@ -1155,11 +1180,7 @@ private struct ShareMenu: View {
                 Button {
                     share(target)
                 } label: {
-                    if let image = target.image {
-                        Label { Text(target.title) } icon: { image }
-                    } else {
-                        Label(target.title, systemImage: target.systemImage)
-                    }
+                    target.label
                 }
             }
             Section {
@@ -1168,7 +1189,6 @@ private struct ShareMenu: View {
         } label: {
             Label("Share", systemImage: "square.and.arrow.up")
         }
-        .menuStyle(.button)
     }
 }
 
