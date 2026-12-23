@@ -94,7 +94,7 @@ Untagged views still appear: buttons, text, images, and headers come from the ac
 
 ### Set up your app's coding agents
 
-[`packages/web/skills/feedback-accessibility/SKILL.md`](packages/web/skills/feedback-accessibility/SKILL.md) is the playbook for making screens accessible and precise to point at: built-in accessibility first, Feedback tags only where a tap would otherwise be ambiguous, and a way to check each screen. It lives in the web package, which ships it to npm, and has a section for each platform. A web app links it with `bunx feedback-engine init` ([web README](packages/web/README.md#set-up-your-apps-coding-agents)). A Swift package has no such step, so add this to the app's `AGENTS.md` (or `CLAUDE.md`):
+[`packages/web/skills/feedback-accessibility/SKILL.md`](packages/web/skills/feedback-accessibility/SKILL.md) is the playbook for making screens precise to point at: labels and roles first, Feedback tags only where a tap would otherwise be ambiguous, and a way to check each screen. It lives in the web package, which ships it to npm, and has a section for each platform. A web app links it with `bunx feedback-engine init` ([web README](packages/web/README.md#set-up-your-apps-coding-agents)). A Swift package has no such step, so add this to the app's `AGENTS.md` (or `CLAUDE.md`):
 
 ```md
 - When you build or change a SwiftUI screen, row, card, or chart, follow Feedback's accessibility skill. Read the latest with `gh api repos/smirea/feedback-engine/contents/packages/web/skills/feedback-accessibility/SKILL.md -H 'Accept: application/vnd.github.raw'`.

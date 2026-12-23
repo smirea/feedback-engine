@@ -228,7 +228,7 @@ Untagged content still appears. Buttons, links, fields, headings, images, and te
 
 ## Set up your app's coding agents
 
-The package ships the [`feedback-accessibility`](https://github.com/smirea/feedback-engine/blob/master/packages/web/skills/feedback-accessibility/SKILL.md) skill, the playbook for making screens accessible and precise to point at, with a section for Svelte and one for React: the accessibility rules, what to tag, and how to check a screen. Run this once from the app's root, after installing the package:
+The package ships the [`feedback-accessibility`](https://github.com/smirea/feedback-engine/blob/master/packages/web/skills/feedback-accessibility/SKILL.md) skill, the playbook for making screens precise to point at, with a section for Svelte and one for React: the labels and roles a capture needs, what to tag, and how to check a screen. Run this once from the app's root, after installing the package:
 
 ```sh
 bunx feedback-engine init

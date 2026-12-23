@@ -1,13 +1,13 @@
 ---
 name: feedback-accessibility
-description: Make a SwiftUI, Svelte, or React screen accessible and precise to point at in Feedback captures. Use when you build or change a screen, row, card, or chart in an app that uses Feedback, or when a Feedback tap selects the wrong thing.
+description: Make a SwiftUI, Svelte, or React screen precise to point at in Feedback captures, so every tap selects what the person meant. Use when you build or change a screen, row, card, or chart in an app that uses Feedback, or when a Feedback tap selects the wrong thing.
 ---
 
-# Accessibility first, Feedback tags on top
+# Labels and roles first, Feedback tags on top
 
 A Feedback capture is built from two sources:
 
-1. **Elements**: what assistive technology reads, such as a text, a button, an image, or one data point of a chart. Only leaf elements become nodes. A container is walked through, even when it has a label.
+1. **Elements**: what the platform's accessibility layer exposes, such as a text, a button, an image, or one data point of a chart. Only leaf elements become nodes. A container is walked through, even when it has a label.
 2. **Components**: the named regions of your app, such as a card, a row, or a screen.
 
 Each package finds them its own way:
@@ -20,7 +20,7 @@ Each package finds them its own way:
 
 A tap selects the smallest node under the finger. Where no element or component sits under the point, the tap falls through to the nearest enclosing component, usually the whole screen. The one exception: inside the box of a node that already has feedback, a tap selects that item so its feedback can be edited, and a second tap on the same spot drills down to the smallest node.
 
-So get accessibility right for people who use assistive technology, then add tags only where a tap is still ambiguous.
+So give every element the label and role a capture reads, then add tags only where a tap is still ambiguous. The labels and roles below are here because they decide what a tap selects. Anything beyond them for screen readers is up to the app and its audience, not this skill.
 
 ## The rule: one tap, one obvious target
 
@@ -36,16 +36,16 @@ Read the section for your package. Each one stands alone.
 
 ## SwiftUI
 
-### Accessibility (do this first)
+### Labels and roles (do this first)
 
 - Give every icon-only button and image link an `accessibilityLabel`. Toolbar buttons built with `Button("Title", systemImage:)` already have one.
 - Hide decorative images, separators, and placeholder art (initials tiles, stand-in icons) with `.accessibilityHidden(true)`.
 - Mark section titles with `.accessibilityAddTraits(.isHeader)`. Don't render an empty header for a section without a title: it leaves an empty element.
-- Combine a row or small card whose parts read as one sentence with `.accessibilityElement(children: .combine)`, such as `"Weight, 181.6 lb, Tue"`. That's good for VoiceOver, and the combined element is the tap target.
+- Combine a row or small card whose parts read as one sentence with `.accessibilityElement(children: .combine)`, such as `"Weight, 181.6 lb, Tue"`. The combined element is the tap target.
 - Keep a container with independent controls as `.contain` (the default). Don't combine buttons into their surroundings.
 - A paged `TabView` that gets combined reads only "page N of M". Give it an explicit label that says what the page shows.
 - Charts: label the chart (`.accessibilityLabel("Steps chart")`), and let Swift Charts expose one element per data point, or set `accessibilityLabel` and `accessibilityValue` on the marks. Each data point becomes a tap target. The chart itself still needs a tag (see below).
-- Don't hide meaningful content from accessibility to make a capture tidier. Fix the capture with a tag instead.
+- Don't hide content someone would point at to make a capture tidier. Fix the capture with a tag instead.
 
 ### What to tag
 
@@ -88,13 +88,13 @@ Do this after changing a screen, in a Debug simulator build with realistic data:
 3. [Replay every tap](#replay-every-tap) on the export.
 4. Spot-check with real taps on the regions you changed: every card, a chart's mark and its empty plot area, a row, and the key values. Read the selection title under the screenshot. Check targets before adding any feedback, or tap twice inside a numbered box, since a first tap there selects the item instead of the smallest node. The canvas is a scaled screenshot, so convert app points with its frame: the element named `Screenshot` inside the scroll area of the same name, from `agent-device snapshot -i --json`. With agent-device, press the converted point with `--settle`. The diff it prints has the new selection title. Press the title to show its `file:line` and data in a popover.
 5. On iPhone Duo, start feedback partway down a long list. Check that the side controls appear once beside the rows you were viewing and that tapping a tab in the screenshot selects that tab.
-6. Check that VoiceOver output didn't get worse: agent-device's snapshot lists the elements VoiceOver reads.
+6. Check that no element went missing: agent-device's snapshot lists the elements a capture reads.
 
 Agent-device's XCTest runner turns accessibility on for the whole simulator, which is the same state a capture switches on, so its snapshots are a fair preview of the elements. The tags only show up in a capture.
 
 ## Svelte
 
-### Accessibility (do this first)
+### Labels and roles (do this first)
 
 - Use the element that has the role: `<button>`, `<a href>`, `<input>`, `<select>`, `<h1>` to `<h6>`. A `<div onclick>` has no role, so it is not an element in a capture. If you must build a control from a `<div>`, give it its `role`.
 - Give every icon-only button an `aria-label`, and every `<img>` an `alt`. An image with `alt=""` is decorative and left out.
@@ -140,7 +140,7 @@ Do this after changing a screen, against the dev server, with realistic data:
 
 The app has `feedbackEngineReact()` in its Vite config, before the React plugin, or its `next.config` is wrapped in `withFeedbackEngine()`. That is what finds the components and gives each one its name and `file:line`. In a Next.js app, only client components are found. A server component is not a node, and the elements it draws are.
 
-### Accessibility (do this first)
+### Labels and roles (do this first)
 
 - Use the element that has the role: `<button>`, `<a href>`, `<input>`, `<select>`, `<h1>` to `<h6>`. A `<div onClick>` has no role, so it is not an element in a capture. If you must build a control from a `<div>`, give it its `role`.
 - Give every icon-only button an `aria-label`, and every `<img>` an `alt`. An image with `alt=""` is decorative and left out.
