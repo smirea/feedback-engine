@@ -12,6 +12,7 @@
   import type { Screen } from "../dom/capture.ts";
   import { postFiles, postId, postWebhook, type Delivery } from "../dom/webhook.ts";
   import ProblemCard from "./ProblemCard.svelte";
+  import Scrim from "./Scrim.svelte";
 
   let {
     screen,
@@ -70,7 +71,7 @@
   void post();
 </script>
 
-<div class="scrim" role="presentation">
+<Scrim>
   <div class="sheet" role="dialog" tabindex="-1" aria-label="Send to {webhook.name}">
     <h2>{webhook.name}</h2>
     {#if problem}
@@ -82,28 +83,14 @@
       <button type="button" onclick={onclose}>Cancel</button>
     {/if}
   </div>
-</div>
+</Scrim>
 
 <style>
-  .scrim {
-    position: absolute;
-    inset: 0;
-    z-index: 5;
-    display: grid;
-    place-items: end center;
-    background: rgb(0 0 0 / 0.5);
-  }
-
   .sheet {
     display: grid;
     gap: 8px;
-    width: min(100%, 480px);
-    max-height: 85%;
-    border-radius: 16px 16px 0 0;
     padding: 16px;
-    box-sizing: border-box;
-    background: #1f1f1f;
-    overflow: auto;
+    padding-bottom: max(16px, env(safe-area-inset-bottom));
   }
 
   h2 {
@@ -131,15 +118,5 @@
   .strong {
     background: #0a84ff;
     font-weight: 600;
-  }
-
-  @media (min-width: 900px) {
-    .scrim {
-      place-items: center;
-    }
-
-    .sheet {
-      border-radius: 16px;
-    }
   }
 </style>

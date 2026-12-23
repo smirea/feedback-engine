@@ -2,6 +2,7 @@
 
 <script lang="ts">
   import type { Snippet } from "svelte";
+  import Scrim from "./Scrim.svelte";
 
   let {
     label,
@@ -11,7 +12,7 @@
   }: { label: string; onsubmit: () => void; header: Snippet; children: Snippet } = $props();
 </script>
 
-<div class="scrim" role="presentation">
+<Scrim>
   <form
     class="sheet"
     aria-label={label}
@@ -24,27 +25,13 @@
     <header>{@render header()}</header>
     <div class="scroll">{@render children()}</div>
   </form>
-</div>
+</Scrim>
 
 <!-- The shared styles reach into content another component scopes, and `:where` keeps them below that component's own. -->
 <style>
-  .scrim {
-    position: absolute;
-    inset: 0;
-    z-index: 5;
-    display: grid;
-    place-items: end center;
-    background: rgb(0 0 0 / 0.5);
-  }
-
   .sheet {
     display: flex;
     flex-direction: column;
-    width: min(100%, 480px);
-    max-height: 85%;
-    border-radius: 16px 16px 0 0;
-    box-sizing: border-box;
-    background: #1f1f1f;
   }
 
   header {
@@ -63,8 +50,10 @@
 
   .scroll {
     display: grid;
+    grid-auto-rows: max-content;
     gap: 8px;
-    padding: 8px 16px 16px;
+    min-height: 0;
+    padding: 8px 16px max(16px, env(safe-area-inset-bottom));
     overflow: auto;
   }
 
@@ -106,15 +95,7 @@
     border-radius: 10px;
     padding: 10px 12px;
     background: #2e2e30;
-  }
-
-  @media (min-width: 900px) {
-    .scrim {
-      place-items: center;
-    }
-
-    .sheet {
-      border-radius: 16px;
-    }
+    /* iOS zooms into a field with smaller text, and stays zoomed. */
+    font-size: 16px;
   }
 </style>

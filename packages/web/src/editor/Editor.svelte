@@ -1,6 +1,7 @@
 <svelte:options css="injected" />
 
 <script lang="ts">
+  import { flushSync, tick, untrack } from "svelte";
   import {
     cards as metrics,
     drawingBadgeCenter,
@@ -21,7 +22,9 @@
     type Frame,
     type Point,
     type SavedWebhook,
+    type Size,
   } from "../core/index.ts";
+  import { editorLayout } from "../core/editorLayout.ts";
   import type { Screen } from "../dom/capture.ts";
   import { openProcrastimatePopup, runOnLightClick } from "../dom/procrastimatePopup.ts";
   import {
@@ -39,6 +42,7 @@
   import { destinations, pinnedDestinations, type Destination } from "./destinations.ts";
   import type { Engine } from "./engine.ts";
   import ProblemCard from "./ProblemCard.svelte";
+  import Scrim from "./Scrim.svelte";
   import WebhookDialog from "./WebhookDialog.svelte";
   import WebhookSheet from "./WebhookSheet.svelte";
 
@@ -78,7 +82,12 @@
     const referenceLevel = Math.min(session.referenceLevel, referencePath.length - 1);
     const editing = session.editing;
     const strokes = session.strokes;
-    const screenBounds: Frame = { x: 0, y: 0, width: capture.size.width, height: capture.size.height };
+    const screenBounds: Frame = {
+      x: 0,
+      y: 0,
+      width: capture.size.width,
+      height: capture.size.height,
+    };
     let screenNotes = 0;
     return {
       path,
@@ -137,7 +146,10 @@
   let liveCasing = $state<SVGPathElement>();
   let liveInk = $state<SVGPathElement>();
   let field = $state<HTMLTextAreaElement>();
-  let paneSize = $state({ width: 0, height: 0 });
+  /** The editor's room inside the safe areas, without a keyboard. */
+  let room = $state.raw<Size>({ width: innerWidth, height: innerHeight });
+  /** The part of the editor above an on-screen keyboard, while one is up. */
+  let shown = $state.raw<{ top: number; height: number }>();
   let zoom = $state(1);
   let hover = $state<number>();
   let showsInfo = $state(false);
@@ -148,10 +160,9 @@
   let closing = false;
   /** Live freehand stroke kept outside Svelte reactivity for 120 Hz drawing. */
   let activeStroke:
-    | { pointerId: number; pointerType: string; points: Point[]; lastClient: Point }
-    | undefined;
-  /** The list of items starts open beside the screenshot, and closed under it on a phone, where it would cover the picture. */
-  let showsItems = $state(matchMedia("(min-width: 900px)").matches);
+    { pointerId: number; pointerType: string; points: Point[]; lastClient: Point } | undefined;
+  /** Whether the list is open under the field. It starts closed, since it covers the picture. A column always shows it. */
+  let showsItems = $state(false);
   let showsShare = $state(false);
   let popup = { cancel() {} };
   let posting = $state<Delivery>();
@@ -168,19 +179,15 @@
   let failure = $state<{ title: string; problem: Problem }>();
   let busy = $state(false);
 
-  /** Fits the part that was on screen, and never goes below half the width, where targets get too small to tap. */
-  const fit = $derived.by(() => {
-    if (!paneSize.width) return 1;
-    const widthFit = (paneSize.width - 24) / capture.size.width;
-    return Math.min(
-      1,
-      Math.max(
-        Math.min(widthFit, (paneSize.height - 16) / capture.visible.height),
-        widthFit / 2,
-        0.05,
-      ),
-    );
-  });
+  const touch = matchMedia("(pointer: coarse)").matches;
+  const press = touch ? "Tap" : "Click";
+  /** Follows the window and never the panel, so the picture does not jump as the draft grows or a keyboard opens. */
+  const layout = $derived(
+    editorLayout(room, { width: capture.size.width, visibleHeight: capture.visible.height }),
+  );
+  /** A keyboard leaves no height for the field under the picture, so the field joins the column. */
+  const fieldUnder = $derived(layout.fieldUnder && !shown);
+  const fit = $derived(layout.scale);
   const scale = $derived(fit * zoom);
 
   const box = (frame: Frame) =>
@@ -194,29 +201,90 @@
   });
 
   /**
-   * The screenshot's scale comes from the pane's first size and changes only with the window, so the picture does not
-   * jump as the panel grows with a selection or a longer draft.
+   * Safari shrinks only the visual viewport for a keyboard, and other browsers can shrink the page itself, so the second
+   * counts as a keyboard when just the height drops while a field has focus. An observer, because folding a phone passes
+   * through several window sizes, and a `resize` event can come before the last of them is laid out.
    */
   $effect(() => {
-    if (!pane) return;
-    const node = pane;
-    const measure = () => {
-      const style = getComputedStyle(node);
-      paneSize = {
-        width:
+    if (!dialog) return;
+    const node = dialog;
+    const viewport = visualViewport;
+    const measure = () =>
+      untrack(() => {
+        const style = getComputedStyle(node);
+        const inset = Number.parseFloat(style.paddingTop);
+        const width =
           node.clientWidth -
           Number.parseFloat(style.paddingLeft) -
-          Number.parseFloat(style.paddingRight),
-        height:
-          node.clientHeight -
-          Number.parseFloat(style.paddingTop) -
-          Number.parseFloat(style.paddingBottom),
-      };
-    };
+          Number.parseFloat(style.paddingRight);
+        const height = node.clientHeight - inset;
+        const typing = !!(node.getRootNode() as ShadowRoot).activeElement?.matches(
+          "input, textarea",
+        );
+        const squeezed = touch && typing && width === room.width && room.height - height > 120;
+        if (!squeezed && (width !== room.width || height !== room.height)) room = { width, height };
+        // A page the user zoomed into has a small viewport and no keyboard.
+        const covered =
+          viewport &&
+          Math.abs(viewport.scale - 1) < 0.01 &&
+          node.clientHeight - viewport.height > 120;
+        const next = covered
+          ? { top: viewport.offsetTop, height: viewport.height - inset }
+          : squeezed
+            ? { top: 0, height }
+            : undefined;
+        if (next?.top !== shown?.top || next?.height !== shown?.height) shown = next;
+      });
     measure();
-    queueMicrotask(() => node.scrollTo({ top: capture.visible.y * fit }));
-    addEventListener("resize", measure);
-    return () => removeEventListener("resize", measure);
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    viewport?.addEventListener("resize", measure);
+    viewport?.addEventListener("scroll", measure);
+    return () => {
+      observer.disconnect();
+      viewport?.removeEventListener("resize", measure);
+      viewport?.removeEventListener("scroll", measure);
+    };
+  });
+
+  /** Where the pane is scrolled to, in the capture's own pixels, so a new scale keeps the same part in view. */
+  let seenTop = capture.visible.y;
+  $effect(() => {
+    void fit;
+    untrack(() => pane?.scrollTo({ top: seenTop * scale }));
+  });
+
+  /** Scrolls the least that brings the target into view. */
+  async function reveal() {
+    await tick();
+    const { target } = view;
+    if (!pane || !canvasEl || target.kind === "screen") return;
+    const margin = 16;
+    const around = pane.getBoundingClientRect();
+    const canvas = canvasEl.getBoundingClientRect();
+    const by = (start: number, length: number, from: number, to: number) =>
+      start < from + margin || length > to - from - margin * 2
+        ? start - from - margin
+        : Math.max(0, start + length - to + margin);
+    pane.scrollBy({
+      left: by(
+        canvas.left + target.frame.x * scale,
+        target.frame.width * scale,
+        around.left,
+        around.right,
+      ),
+      top: by(
+        canvas.top + target.frame.y * scale,
+        target.frame.height * scale,
+        around.top,
+        around.bottom,
+      ),
+      behavior: "smooth",
+    });
+  }
+
+  $effect(() => {
+    if (shown) untrack(() => void reveal());
   });
 
   /**
@@ -260,7 +328,8 @@
 
   $effect(() => {
     void scale;
-    void paneSize;
+    void layout;
+    void shown;
     if (sharp) sharp.hidden = true;
     sharpen();
     return () => cancelAnimationFrame(sharpening);
@@ -311,23 +380,17 @@
     else hover = undefined;
   });
 
-  function zoomTo(
-    next: number,
-    center: { x: number; y: number },
-    previousCenter = center,
-  ) {
+  function zoomTo(next: number, center: { x: number; y: number }, previousCenter = center) {
     if (!pane) return;
-    const clamped = Math.min(maxZoom, Math.max(1, next));
-    const rect = pane.getBoundingClientRect();
-    const x = (pane.scrollLeft + previousCenter.x - rect.left) / zoom;
-    const y = (pane.scrollTop + previousCenter.y - rect.top) / zoom;
-    zoom = clamped;
-    queueMicrotask(() =>
-      pane?.scrollTo({
-        left: x * clamped - (center.x - rect.left),
-        top: y * clamped - (center.y - rect.top),
-      }),
-    );
+    const before = canvasEl!.getBoundingClientRect();
+    const x = (previousCenter.x - before.left) / scale;
+    const y = (previousCenter.y - before.top) / scale;
+    flushSync(() => (zoom = Math.min(maxZoom, Math.max(1, next))));
+    const after = canvasEl!.getBoundingClientRect();
+    pane.scrollBy({
+      left: after.left + x * scale - center.x,
+      top: after.top + y * scale - center.y,
+    });
   }
 
   function wheel(event: WheelEvent) {
@@ -415,7 +478,8 @@
 
   function canvasPointerEnd(event: PointerEvent) {
     if (!activeStroke || activeStroke.pointerId !== event.pointerId) return;
-    if (event.type === "pointerup") appendLivePoint(clampedPoint(event.clientX, event.clientY), true);
+    if (event.type === "pointerup")
+      appendLivePoint(clampedPoint(event.clientX, event.clientY), true);
     const points = activeStroke.points;
     const commit = event.type === "pointerup";
     cancelLiveStroke();
@@ -429,6 +493,7 @@
   }
 
   function handlePaneScroll() {
+    seenTop = pane!.scrollTop / scale;
     sharpen();
     if (activeStroke && activeStroke.pointerType === "mouse") {
       appendLivePoint(clampedPoint(activeStroke.lastClient.x, activeStroke.lastClient.y));
@@ -603,12 +668,18 @@
     });
   }
 
+  const exportIcons: Record<ExportFormat, string> = {
+    image: "M4 5h16v14H4zM4 16l5-5 4 4 2-2 5 5M15.5 9.5h.01",
+    data: "M9 4C5 4 8 11 4 12c4 1 1 8 5 8M15 4c4 0 1 7 5 8-4 1-1 8-5 8",
+    all: "M12 4l9 4.5-9 4.5-9-4.5zM3 13l9 4.5 9-4.5",
+  };
   const count = (items: number) => (items === 1 ? "1 item" : `${items} items`);
 </script>
 
 <dialog
   bind:this={dialog}
   class="editor"
+  style={shown && `--shown-top:${shown.top}px;--shown-height:${shown.height}px`}
   aria-label="Feedback"
   onkeydown={handleDialogKeydown}
   onpointerdown={(event) => {
@@ -628,79 +699,88 @@
     }
   }}
 >
-  <header>
-    <button
-      type="button"
-      class="nav close"
-      aria-label="Close"
-      title="Close"
-      onclick={() => requestClose(false)}
-    >
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
-    </button>
-    <h1>Feedback</h1>
-    <div class="menu">
+  <div
+    class="window"
+    class:columns={layout.columns}
+    class:under={fieldUnder}
+    class:keyboard={shown}
+    class:tight={shown && shown.height < 152}
+    style="--side:{layout.side}px;--room:{shown?.height ?? room.height}px"
+  >
+    <header>
       <button
         type="button"
-        class="nav"
-        aria-label="Share"
-        aria-haspopup="menu"
-        aria-expanded={showsShare}
-        disabled={!view.items.length || busy}
-        onclick={() => (showsShare = !showsShare)}
+        class="nav close"
+        aria-label="Close"
+        title="Close"
+        onclick={() => requestClose(false)}
       >
-        <svg viewBox="0 0 24 24" aria-hidden="true"
-          ><path d="M12 15V4M8 8l4-4 4 4M5 12v7h14v-7" /></svg
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
+      </button>
+      <h1>Feedback</h1>
+      <div class="menu">
+        <button
+          type="button"
+          class="nav"
+          aria-label="Share"
+          aria-haspopup="menu"
+          aria-expanded={showsShare}
+          disabled={!view.items.length || busy}
+          onclick={() => (showsShare = !showsShare)}
         >
-      </button>
-      {#if showsShare}
-        <div class="popup" role="menu">
-          {#each listed as destination, index (index)}
-            <button
-              type="button"
-              role="menuitem"
-              class="destination"
-              onclick={(event) => send(destination, event)}
-            >
-              {#if destination.image}<img src={destination.image} alt="" />{/if}
-              {destination.name}
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 15V4M8 8l4-4 4 4M5 12v7h14v-7" />
+          </svg>
+        </button>
+        {#if showsShare}
+          <div class="popup" role="menu">
+            {#each listed as destination, index (index)}
+              <button type="button" role="menuitem" onclick={(event) => send(destination, event)}>
+                {#if destination.image}<img src={destination.image} alt="" />{/if}
+                {destination.name}
+              </button>
+            {/each}
+            {#if listed.length}<hr />{/if}
+            {#each Object.entries(exportTitles) as [format, name] (format)}
+              <button
+                type="button"
+                role="menuitem"
+                onclick={() => void choose(format as ExportFormat)}
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d={exportIcons[format as ExportFormat]} />
+                </svg>
+                {name}
+              </button>
+            {/each}
+            <hr />
+            <button type="button" role="menuitem" onclick={() => edit()}>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+              New Webhook
             </button>
-          {/each}
-          {#each Object.entries(exportTitles) as [format, name] (format)}
-            <button
-              type="button"
-              role="menuitem"
-              onclick={() => void choose(format as ExportFormat)}>{name}</button
-            >
-          {/each}
-          <button type="button" role="menuitem" class="destination" onclick={() => edit()}>
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
-            New Webhook
-          </button>
-        </div>
-      {/if}
-    </div>
-    {#each pinned as destination, index (index)}
-      <button
-        type="button"
-        class="nav"
-        aria-label={destination.name}
-        title={destination.name}
-        disabled={!view.items.length || busy}
-        onclick={(event) => send(destination, event)}
-      >
-        {#if destination.image}
-          <img src={destination.image} alt="" />
-        {:else}
-          <svg viewBox="0 0 24 24" aria-hidden="true"
-            ><path d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z" /></svg
-          >
+          </div>
         {/if}
-      </button>
-    {/each}
-  </header>
+      </div>
+      {#each pinned as destination, index (index)}
+        <button
+          type="button"
+          class="nav"
+          aria-label={destination.name}
+          title={destination.name}
+          disabled={!view.items.length || busy}
+          onclick={(event) => send(destination, event)}
+        >
+          {#if destination.image}
+            <img src={destination.image} alt="" />
+          {:else}
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z" />
+            </svg>
+          {/if}
+        </button>
+      {/each}
+    </header>
 
-  <div class="body">
     <div class="stage">
       <div
         class="pane"
@@ -723,7 +803,7 @@
           role="img"
           aria-label={view.isDrawing
             ? "Screenshot. Drag to draw on the screenshot."
-            : "Screenshot. Click a component to give it feedback."}
+            : `Screenshot. ${press} a component to give it feedback.`}
           style="width:{capture.size.width * scale}px;height:{capture.size.height * scale}px"
           onclick={(event) => {
             if (!view.isDrawing) act(() => session.pick(pointAt(event)));
@@ -754,9 +834,7 @@
                 <span class="number">{item.number}</span>
               </span>
             {:else if item.screenNoteIndex === 0}
-              <span
-                class="box item"
-                style="{box(capture.nodes[0]!.frame)};--color:{item.color}"
+              <span class="box item" style="{box(capture.nodes[0]!.frame)};--color:{item.color}"
               ></span>
             {/if}
           {/each}
@@ -888,7 +966,8 @@
                   type="button"
                   class="drawing-badge"
                   class:active={item.id === view.editing?.id}
-                  style="left:{item.badgeCenter.x * scale}px;top:{item.badgeCenter.y * scale}px;--color:{item.color}"
+                  style="left:{item.badgeCenter.x * scale}px;top:{item.badgeCenter.y *
+                    scale}px;--color:{item.color}"
                   aria-label="Edit item {item.number}, drawing"
                   onmousedown={(event) => event.preventDefault()}
                   onclick={(event) => {
@@ -902,7 +981,8 @@
                 <span
                   class="drawing-badge inert"
                   class:active={item.id === view.editing?.id}
-                  style="left:{item.badgeCenter.x * scale}px;top:{item.badgeCenter.y * scale}px;--color:{item.color}"
+                  style="left:{item.badgeCenter.x * scale}px;top:{item.badgeCenter.y *
+                    scale}px;--color:{item.color}"
                   aria-hidden="true"
                 >
                   <span>{item.number}</span>
@@ -969,6 +1049,7 @@
                 type="button"
                 class="neighbor"
                 aria-label="Select parent, {title(view.parent)}"
+                title="Select {title(view.parent)}"
                 onclick={() => act(() => session.step(view.level + 1))}
               >
                 ‹ {view.parent.name}
@@ -981,8 +1062,10 @@
               class="selected"
               aria-expanded={showsInfo}
               aria-controls="target-info"
-              onclick={() => (showsInfo = !showsInfo)}>{title(view.target)}</button
+              onclick={() => (showsInfo = !showsInfo)}
             >
+              {title(view.target)}
+            </button>
             <button
               type="button"
               class="deselect"
@@ -1001,15 +1084,15 @@
                 {#if view.source || view.similar.length}
                   <div class="meta">
                     <span class="source">{view.source ?? ""}</span>
-                    {#if view.similar.length}<span class="similar-count"
-                        >{view.similar.length} similar</span
-                      >{/if}
+                    {#if view.similar.length}<span class="similar-count">
+                        {view.similar.length} similar
+                      </span>{/if}
                   </div>
                 {/if}
                 {#if view.data}<pre class="data">{view.data}</pre>{/if}
-                {#if !view.source && !view.similar.length && !view.data}<span class="empty"
-                    >No source or data</span
-                  >{/if}
+                {#if !view.source && !view.similar.length && !view.data}<span class="empty">
+                    No source or data
+                  </span>{/if}
               </div>
             {/if}
           </span>
@@ -1019,6 +1102,7 @@
                 type="button"
                 class="neighbor"
                 aria-label="Select child, {title(view.child)}"
+                title="Select {title(view.child)}"
                 onclick={() => act(() => session.step(view.level - 1))}
               >
                 {view.child.name} ›
@@ -1030,22 +1114,24 @@
         <p class="hint">
           {view.mode === "draw"
             ? "Draw on the screenshot, or type @ to reference an element or a drawing."
-            : "Click the screenshot to pick a component."}
+            : `${press} the screenshot to pick a component.`}
         </p>
       {/if}
       {#if view.drawingReference}
         <div class="picker">
-          <span class="picked"
-            >Drawing <span class="token" style="--color:{view.drawColor}"
-              >{tag(view.drawingReference)}</span
-            >. Keep drawing to add to it.</span
-          >
+          <span class="picked">
+            Drawing <span class="token" style="--color:{view.drawColor}">
+              {tag(view.drawingReference)}
+            </span>. Keep drawing to add to it.
+          </span>
           <button
             type="button"
             class="insert"
             onmousedown={(event) => event.preventDefault()}
-            onclick={() => act(() => session.finishDrawingReference())}>Done</button
+            onclick={() => act(() => session.finishDrawingReference())}
           >
+            Done
+          </button>
         </div>
       {:else if view.drawsReference}
         <div class="picker">
@@ -1054,8 +1140,10 @@
             type="button"
             class="choice"
             onmousedown={(event) => event.preventDefault()}
-            onclick={() => act(() => session.drawReference(false))}>Pick instead</button
+            onclick={() => act(() => session.drawReference(false))}
           >
+            Pick instead
+          </button>
         </div>
       {:else if view.isReferencing}
         <div class="picker">
@@ -1082,12 +1170,15 @@
             <button
               type="button"
               class="insert"
-              onclick={() => act(() => session.insertReference())}>Insert</button
+              onclick={() => act(() => session.insertReference())}
             >
+              Insert
+            </button>
           {:else}
-            <span class="picked"
-              >@ Click an element{view.items.some((item) => item.target > 0) ? " or an item" : ""}, or</span
-            >
+            <span class="picked">
+              @ {press} an element{view.items.some((item) => item.target > 0) ? " or an item" : ""},
+              or
+            </span>
             <button
               type="button"
               class="insert draw"
@@ -1108,8 +1199,10 @@
           <span
             class="number static"
             style="--color:{item.color}"
-            aria-label="Editing item {item.number}">{item.number}</span
+            aria-label="Editing item {item.number}"
           >
+            {item.number}
+          </span>
         {/if}
         <div class="field">
           <textarea
@@ -1165,6 +1258,7 @@
           type="button"
           class="send"
           aria-label={view.editing ? "Save feedback" : "Add feedback"}
+          title={view.editing ? "Save feedback (Enter)" : "Add feedback (Enter)"}
           disabled={!view.canSubmit}
           onclick={submit}
         >
@@ -1175,8 +1269,10 @@
           </svg>
         </button>
       </div>
-      {#if view.items.length}
-        <div class="items">
+    </section>
+    {#if view.items.length || layout.columns}
+      <section class="items" aria-label="Items">
+        {#if !layout.columns}
           <button
             type="button"
             class="toggle"
@@ -1187,59 +1283,65 @@
             {count(view.items.length)}
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>
           </button>
-          {#if showsItems}
-            <!-- A press keeps the field's focus, so Enter still inserts a reference or saves after picking an item. -->
-            <ol id="feedback-items" aria-label="Feedback items">
-              {#each view.items as item (item.id)}
-                <li>
-                  <button
-                    type="button"
-                    class="row"
-                    class:current={item.id === view.editing?.id}
-                    class:referenced={item.target > 0 && item.target === view.referenceTarget?.id}
-                    disabled={view.isReferencing && item.target === 0}
-                    aria-label={view.isReferencing
-                      ? `Reference item ${item.number}, ${item.title}`
-                      : `Edit item ${item.number}, ${item.title}`}
-                    onmousedown={(event) => event.preventDefault()}
-                    onclick={() =>
-                      act(() =>
-                        view.isReferencing
-                          ? session.pickReference(item.target)
-                          : session.editItem(item.id),
-                      )}
-                  >
-                    <span class="number static" style="--color:{item.color}">{item.number}</span>
-                    <span class="summary">
-                      <strong>
-                        {item.title}
-                        {#if item.strokes.length}
-                          <svg class="pen-glyph" viewBox="0 0 24 24" aria-hidden="true">
-                            <path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
-                          </svg>
-                        {/if}
-                      </strong>
-                      {#if item.text}<span>{item.text}</span>{:else}<span class="untitled"
-                          >Drawing</span
-                        >{/if}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    class="remove"
-                    aria-label="Remove item {item.number}, {item.title}"
-                    onmousedown={(event) => event.preventDefault()}
-                    onclick={() => act(() => session.remove(item.id))}
-                  >
-                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 8l8 8M16 8l-8 8" /></svg>
-                  </button>
-                </li>
-              {/each}
-            </ol>
-          {/if}
-        </div>
-      {/if}
-    </section>
+        {:else if !view.items.length && !shown}
+          <p class="none">
+            <strong>No feedback yet</strong>
+            Each note you add is listed here.
+          </p>
+        {/if}
+        {#if view.items.length && (layout.columns || showsItems)}
+          <!-- A press keeps the field's focus, so Enter still inserts a reference or saves after picking an item. -->
+          <ol id="feedback-items" aria-label="Feedback items">
+            {#each view.items as item (item.id)}
+              <li>
+                <button
+                  type="button"
+                  class="row"
+                  class:current={item.id === view.editing?.id}
+                  class:referenced={item.target > 0 && item.target === view.referenceTarget?.id}
+                  disabled={view.isReferencing && item.target === 0}
+                  aria-label={view.isReferencing
+                    ? `Reference item ${item.number}, ${item.title}`
+                    : `Edit item ${item.number}, ${item.title}`}
+                  onmousedown={(event) => event.preventDefault()}
+                  onclick={() => {
+                    if (view.isReferencing) act(() => session.pickReference(item.target));
+                    else {
+                      act(() => session.editItem(item.id));
+                      void reveal();
+                    }
+                  }}
+                >
+                  <span class="number static" style="--color:{item.color}">{item.number}</span>
+                  <span class="summary">
+                    <strong>
+                      {item.title}
+                      {#if item.strokes.length}
+                        <svg class="pen-glyph" viewBox="0 0 24 24" aria-hidden="true">
+                          <path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
+                        </svg>
+                      {/if}
+                    </strong>
+                    {#if item.text}<span>{item.text}</span>{:else}<span class="untitled">
+                        Drawing
+                      </span>{/if}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  class="remove"
+                  aria-label="Remove item {item.number}, {item.title}"
+                  onmousedown={(event) => event.preventDefault()}
+                  onclick={() => act(() => session.remove(item.id))}
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 8l8 8M16 8l-8 8" /></svg>
+                </button>
+              </li>
+            {/each}
+          </ol>
+        {/if}
+      </section>
+    {/if}
   </div>
 
   {#if view.toast}
@@ -1289,11 +1391,7 @@
   {/if}
 
   {#if pending}
-    <div
-      class="scrim"
-      role="presentation"
-      onclick={(event) => event.target === event.currentTarget && (pending = undefined)}
-    >
+    <Scrim onclose={() => (pending = undefined)}>
       <div
         class="sheet actions"
         role="dialog"
@@ -1308,15 +1406,11 @@
         {/if}
         <button type="button" class="quiet" onclick={() => (pending = undefined)}>Cancel</button>
       </div>
-    </div>
+    </Scrim>
   {/if}
 
   {#if confirmsClose}
-    <div
-      class="scrim"
-      role="presentation"
-      onclick={(event) => event.target === event.currentTarget && (confirmsClose = false)}
-    >
+    <Scrim onclose={() => (confirmsClose = false)}>
       <div class="sheet actions" role="alertdialog" tabindex="-1" aria-label="Discard feedback?">
         <h2>Discard feedback?</h2>
         <p>
@@ -1325,25 +1419,21 @@
             : "Closing discards the feedback you're typing."}
         </p>
         <button type="button" class="danger" onclick={closeEditor}>Discard</button>
-        <button type="button" class="quiet" onclick={() => (confirmsClose = false)}
-          >Keep Editing</button
-        >
+        <button type="button" class="quiet" onclick={() => (confirmsClose = false)}>
+          Keep Editing
+        </button>
       </div>
-    </div>
+    </Scrim>
   {/if}
 
   {#if failure}
-    <div
-      class="scrim"
-      role="presentation"
-      onclick={(event) => event.target === event.currentTarget && (failure = undefined)}
-    >
+    <Scrim onclose={() => (failure = undefined)}>
       <div class="sheet actions" role="dialog" tabindex="-1" aria-label={failure.title}>
         <h2>{failure.title}</h2>
         <ProblemCard problem={failure.problem} open />
         <button type="button" class="quiet" onclick={() => (failure = undefined)}>Close</button>
       </div>
-    </div>
+    </Scrim>
   {/if}
 </dialog>
 
@@ -1351,16 +1441,17 @@
   .editor {
     position: fixed;
     inset: 0;
-    display: flex;
-    flex-direction: column;
     width: 100vw;
     height: 100dvh;
     max-width: none;
     max-height: none;
     margin: 0;
     border: 0;
-    padding: 0;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+    box-sizing: border-box;
     background: #141414;
+    /* Safari scrolls past the editor's end for a keyboard, where the page would show. */
+    box-shadow: 0 100vh #141414;
     color: white;
     color-scheme: dark;
     font:
@@ -1372,7 +1463,52 @@
     overflow-wrap: anywhere;
   }
 
+  /* The rows of `editorLayout`: the header is 48px tall, and the field with its chain 104px. */
+  .window {
+    --end: max(12px, env(safe-area-inset-bottom));
+    display: grid;
+    grid-template:
+      "header" auto
+      "stage" minmax(0, 1fr)
+      "field" auto
+      "items" auto / minmax(0, 1fr);
+    height: var(--shown-height, 100%);
+    margin-top: var(--shown-top, 0);
+  }
+
+  .window.keyboard {
+    --end: 12px;
+  }
+
+  .window.columns {
+    grid-template:
+      "stage header" auto
+      "stage field" auto
+      "stage items" minmax(0, 1fr) / minmax(0, 1fr) var(--side);
+  }
+
+  .window.columns.under {
+    grid-template:
+      "stage header" auto
+      "stage items" minmax(0, 1fr)
+      "field items" auto / minmax(0, 1fr) var(--side);
+  }
+
+  /* The column's surface, behind whichever rows are in it. */
+  .window.columns::before {
+    grid-area: 1 / 2 / -1 / -1;
+    border-left: 1px solid rgb(255 255 255 / 0.08);
+    background: #1f1f1f;
+    content: "";
+  }
+
+  /* A phone on its side with a keyboard up has room for little more than the field. */
+  .window.tight.columns header {
+    display: none;
+  }
+
   .editor::backdrop {
+    inset: -50vh 0;
     background: #141414;
   }
 
@@ -1393,9 +1529,12 @@
 
   header {
     display: flex;
+    grid-area: header;
     align-items: center;
-    gap: 4px;
-    padding: 4px 8px;
+    gap: 2px;
+    height: 48px;
+    padding: 0 6px;
+    box-sizing: border-box;
   }
 
   h1 {
@@ -1423,22 +1562,30 @@
   .nav {
     display: grid;
     place-items: center;
+    flex: none;
     width: 44px;
     height: 44px;
     border: 0;
+    border-radius: 12px;
     padding: 0;
     background: none;
   }
 
+  .nav:hover:enabled,
+  .nav[aria-expanded="true"] {
+    background: rgb(255 255 255 / 0.1);
+  }
+
   .nav img {
-    width: 30px;
-    height: 30px;
+    width: 28px;
+    height: 28px;
     object-fit: contain;
   }
 
   .nav svg {
-    width: 26px;
-    height: 26px;
+    width: 24px;
+    height: 24px;
+    stroke-width: 2;
   }
 
   .round.small {
@@ -1462,42 +1609,47 @@
 
   .popup {
     position: absolute;
-    top: 42px;
+    top: 48px;
     right: 0;
-    z-index: 3;
+    z-index: 4;
     display: grid;
     width: max-content;
     min-width: 220px;
     max-width: calc(100vw - 32px);
-    border-radius: 12px;
+    max-height: calc(var(--room) - 60px);
+    border: 1px solid rgb(255 255 255 / 0.1);
+    border-radius: 14px;
+    padding: 5px;
+    box-sizing: border-box;
     background: #2c2c2e;
     box-shadow: 0 12px 40px rgb(0 0 0 / 0.5);
-    overflow: hidden;
+    overflow: auto;
   }
 
   .popup button {
+    display: flex;
+    align-items: center;
+    gap: 12px;
     border: 0;
-    border-bottom: 1px solid rgb(255 255 255 / 0.08);
-    padding: 12px 16px;
+    border-radius: 9px;
+    padding: 10px 12px;
     background: none;
     text-align: left;
   }
 
   .popup button:hover {
-    background: rgb(255 255 255 / 0.08);
+    background: rgb(255 255 255 / 0.1);
+  }
+
+  .popup hr {
+    width: 100%;
+    margin: 5px 0;
+    border: 0;
+    border-top: 1px solid rgb(255 255 255 / 0.1);
   }
 
   .popup img {
     flex: none;
-  }
-
-  .popup .destination {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-  }
-
-  .popup img {
     width: 18px;
     height: 18px;
     object-fit: contain;
@@ -1505,35 +1657,22 @@
 
   .popup svg {
     flex: none;
-    width: 18px;
-    height: 18px;
-    fill: none;
-    stroke: currentColor;
+    color: #aeaeb2;
     stroke-width: 2;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-  }
-
-  .body {
-    display: flex;
-    flex: 1;
-    flex-direction: column;
-    min-height: 0;
   }
 
   .stage {
     position: relative;
-    display: flex;
-    flex: 1;
-    flex-direction: column;
+    grid-area: stage;
     min-width: 0;
     min-height: 0;
   }
 
   .pane {
-    flex: 1;
-    min-height: 0;
+    display: grid;
+    height: 100%;
     padding: 8px 12px;
+    box-sizing: border-box;
     overflow: auto;
     overscroll-behavior: contain;
     touch-action: pan-x pan-y;
@@ -1541,7 +1680,7 @@
 
   .canvas {
     position: relative;
-    margin: 0 auto;
+    margin: auto;
     cursor: crosshair;
   }
 
@@ -1679,7 +1818,7 @@
   .number,
   .tag {
     position: absolute;
-    top: -7px;
+    top: -9px;
     z-index: 2;
     display: grid;
     place-items: center;
@@ -1695,12 +1834,12 @@
   }
 
   .number {
-    left: -7px;
+    left: -9px;
     border-radius: 8px;
   }
 
   .tag {
-    right: -7px;
+    right: -9px;
     border-radius: 3px;
   }
 
@@ -1709,34 +1848,52 @@
     width: 22px;
     height: 22px;
     border-radius: 11px;
-    margin-bottom: 8px;
+    margin-bottom: 9px;
     font-size: 12px;
   }
 
   .panel {
     display: grid;
+    grid-area: field;
     grid-template-columns: minmax(0, 1fr);
-    gap: 10px;
-    padding: 16px;
-    padding-bottom: max(16px, env(safe-area-inset-bottom));
+    gap: 8px;
+    padding: 12px;
     background: #1f1f1f;
   }
 
-  /* A long title takes the space it needs, but never all of it: each neighbor keeps its longest word, up to 35%. */
+  .panel:last-child,
+  .columns.under .panel {
+    padding-bottom: var(--end);
+  }
+
+  .columns .panel {
+    background: none;
+  }
+
+  /*
+   * The parent stays at one end and the child at the other, so several steps are several clicks in one place. A long
+   * title takes the space it needs, but never all of it: each neighbor keeps up to 35%.
+   */
   .chain {
+    position: relative;
     display: flex;
     align-items: center;
     gap: 8px;
+    min-height: 32px;
     container-type: inline-size;
   }
 
   .side {
     display: flex;
-    flex: 1 1 0;
+    flex: none;
+  }
+
+  .side:empty {
+    display: none;
   }
 
   .side.end {
-    justify-content: flex-end;
+    margin-left: auto;
   }
 
   .neighbor {
@@ -1745,13 +1902,19 @@
     border-radius: 16px;
     padding: 6px 10px;
     background: #333336;
-    color: #aeaeb2;
+    color: #c7c7cc;
     font-size: 14px;
-    overflow-wrap: break-word;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .neighbor:hover {
+    background: #3f3f43;
+    color: #fff;
   }
 
   .title {
-    position: relative;
     display: flex;
     align-items: center;
     gap: 6px;
@@ -1789,24 +1952,37 @@
     color: #ffd60a;
     font-size: 16px;
     font-weight: 700;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
-  /* Above the title, so on a phone it covers the screenshot and not the field being typed in. */
+  /* Above the title, so it covers the screenshot and not the field being typed in. */
   .info {
     position: absolute;
+    right: 0;
     bottom: calc(100% + 10px);
-    left: 50%;
+    left: 0;
     z-index: 3;
     display: grid;
     gap: 8px;
     width: max-content;
-    max-width: min(420px, calc(100vw - 32px));
+    max-width: min(420px, 100%);
+    margin-inline: auto;
+    border: 1px solid rgb(255 255 255 / 0.1);
     border-radius: 12px;
     padding: 10px 12px;
     box-sizing: border-box;
     background: #2c2c2e;
     box-shadow: 0 12px 40px rgb(0 0 0 / 0.5);
-    translate: -50% 0;
+  }
+
+  /* In the column there is no picture above it to cover, and the column is narrower than the data. */
+  .columns:not(.under) .info {
+    top: calc(100% + 10px);
+    bottom: auto;
+    left: auto;
+    max-width: min(420px, calc(100vw - 32px));
   }
 
   .empty {
@@ -1815,6 +1991,9 @@
   }
 
   .hint {
+    display: grid;
+    align-items: center;
+    min-height: 32px;
     margin: 0;
     color: #aeaeb2;
   }
@@ -1837,7 +2016,7 @@
   }
 
   .data {
-    max-height: 40vh;
+    max-height: calc(var(--room) * 0.4);
     margin: 0;
     color: #aeaeb2;
     font:
@@ -1913,11 +2092,12 @@
     gap: 4px;
     flex: 1;
     min-width: 0;
-    min-height: 38px;
-    border-radius: 18px;
-    padding: 5px 6px 5px 12px;
+    min-height: 40px;
+    border-radius: 20px;
+    padding: 5px 6px 5px 14px;
     box-sizing: border-box;
     background: #2e2e30;
+    box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.06);
   }
 
   .field:has(textarea:focus-visible) {
@@ -1928,14 +2108,22 @@
   textarea {
     flex: 1;
     min-width: 0;
-    min-height: 28px;
-    max-height: 60dvh;
+    min-height: 30px;
+    max-height: calc(var(--room) * 0.6);
     border: 0;
     padding: 4px 0;
     box-sizing: border-box;
     background: none;
+    /* iOS zooms into a field with smaller text, and stays zoomed. */
+    font-size: 16px;
+    line-height: 22px;
     field-sizing: content;
     resize: none;
+    outline: none;
+  }
+
+  /* It takes focus on a touch screen, where the field would raise the keyboard. */
+  .editor:focus-visible {
     outline: none;
   }
 
@@ -1948,8 +2136,8 @@
     display: grid;
     flex: none;
     place-items: center;
-    width: 28px;
-    height: 28px;
+    width: 30px;
+    height: 30px;
     border: 0;
     border-radius: 50%;
     padding: 0;
@@ -1988,19 +2176,89 @@
 
   .send {
     display: grid;
+    flex: none;
     place-items: center;
-    width: 36px;
-    height: 36px;
+    width: 40px;
+    height: 40px;
     border: 0;
     border-radius: 50%;
+    padding: 0;
     background: #0a84ff;
+    transition: background 0.15s;
+  }
+
+  .send:hover:enabled {
+    background: #3a9bff;
+  }
+
+  .send:disabled {
+    background: #333336;
+    color: #8e8e93;
+    opacity: 1;
+  }
+
+  /* The column is narrow, so the buttons go on a row under the text, inside the field. */
+  .columns:not(.under) .compose {
+    position: relative;
+  }
+
+  .columns:not(.under) .field {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    padding: 5px 44px 5px 14px;
+  }
+
+  .columns:not(.under) textarea {
+    /* The text runs over the send button's side of the padding, which only the row of buttons needs. */
+    flex: 0 0 calc(100% + 34px);
+    margin-right: -34px;
+  }
+
+  .columns:not(.under) .send {
+    position: absolute;
+    right: 5px;
+    bottom: 5px;
+    width: 32px;
+    height: 32px;
+  }
+
+  .columns:not(.under) .compose > .number {
+    position: absolute;
+    top: auto;
+    bottom: 10px;
+    left: 12px;
+    z-index: 1;
+    margin: 0;
   }
 
   .items {
     display: flex;
+    grid-area: items;
     flex-direction: column;
-    gap: 6px;
+    gap: 8px;
     min-height: 0;
+    padding: 0 12px var(--end);
+    background: #1f1f1f;
+  }
+
+  .columns .items {
+    padding-bottom: 0;
+    background: none;
+  }
+
+  .none {
+    display: grid;
+    gap: 2px;
+    margin: auto;
+    padding: 0 12px 48px;
+    color: #8e8e93;
+    font-size: 13px;
+    text-align: center;
+  }
+
+  .none strong {
+    color: #c7c7cc;
+    font-size: 15px;
   }
 
   .toggle {
@@ -2009,10 +2267,11 @@
     gap: 4px;
     align-self: flex-start;
     border: 0;
-    padding: 2px 0;
+    padding: 0 4px;
     background: none;
     color: #aeaeb2;
     font-size: 13px;
+    line-height: 20px;
     font-weight: 600;
   }
 
@@ -2028,14 +2287,20 @@
 
   ol {
     display: grid;
-    gap: 4px;
+    align-content: start;
+    gap: 6px;
     min-height: 0;
-    max-height: 30dvh;
+    max-height: calc(var(--room) * 0.3);
     margin: 0;
     padding: 0;
     list-style: none;
     overflow-y: auto;
     overscroll-behavior: contain;
+  }
+
+  .columns ol {
+    max-height: none;
+    padding-bottom: var(--end);
   }
 
   .remove {
@@ -2130,6 +2395,11 @@
     white-space: pre-line;
   }
 
+  .columns .summary span {
+    -webkit-line-clamp: 4;
+    line-clamp: 4;
+  }
+
   .summary .untitled {
     color: #8e8e93;
     font-style: italic;
@@ -2137,7 +2407,7 @@
 
   .toast {
     position: absolute;
-    top: 60px;
+    top: calc(var(--shown-top, 0px) + env(safe-area-inset-top) + 56px);
     left: 50%;
     /* Above a sheet's scrim: a failed copy leaves the export's sheet open, and its toast must still take a click. */
     z-index: 6;
@@ -2165,27 +2435,11 @@
     text-align: start;
   }
 
-  .scrim {
-    position: absolute;
-    inset: 0;
-    z-index: 5;
-    display: grid;
-    place-items: end center;
-    background: rgb(0 0 0 / 0.5);
-  }
-
-  .sheet {
-    width: min(100%, 420px);
-    border-radius: 16px 16px 0 0;
-    padding: 16px;
-    padding-bottom: max(16px, env(safe-area-inset-bottom));
-    box-sizing: border-box;
-    background: #1f1f1f;
-  }
-
   .actions {
     display: grid;
     gap: 8px;
+    padding: 16px;
+    padding-bottom: max(16px, env(safe-area-inset-bottom));
   }
 
   .actions h2 {
@@ -2208,6 +2462,10 @@
     font-weight: 600;
   }
 
+  .actions button:hover {
+    background: #38383b;
+  }
+
   .actions .danger {
     color: #ff453a;
   }
@@ -2217,35 +2475,7 @@
     color: #aeaeb2;
   }
 
-  @media (min-width: 900px) {
-    .body {
-      flex-direction: row;
-    }
-
-    /* A column, so the list takes the height left under the field and scrolls inside it. */
-    .panel {
-      display: flex;
-      flex-direction: column;
-      width: 380px;
-      box-sizing: border-box;
-      border-left: 1px solid rgb(255 255 255 / 0.08);
-    }
-
-    ol {
-      max-height: none;
-    }
-
-    .info {
-      top: calc(100% + 10px);
-      bottom: auto;
-    }
-
-    .scrim {
-      place-items: center;
-    }
-
-    .sheet {
-      border-radius: 16px;
-    }
+  .actions .quiet:hover {
+    background: rgb(255 255 255 / 0.06);
   }
 </style>

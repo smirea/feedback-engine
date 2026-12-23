@@ -12,19 +12,40 @@ struct EditorView: View {
     let newWebhook: () -> Void
     let showFailure: (Toast.Failure) -> Void
     @State private var confirmsClose = false
-    /// The panel's first height. The screenshot's scale stays fixed to it, so the picture does not
-    /// jump as the panel grows with a selection or a longer draft.
-    @State private var panelHeight: CGFloat = 0
-    @State private var panelTop: CGFloat = 0
+    /// The room under the navigation bar, without a keyboard. The screenshot's scale follows it and
+    /// never the panel, so the picture does not jump with a selection, a longer draft, or a keyboard.
+    @State private var room: CGSize = .zero
     /// The editor's height above the keyboard, which the feedback field grows into up to 60%.
     @State private var height: CGFloat = 0
+    /// Where the field starts, which is where the screenshot ends when the field is under it.
+    @State private var fieldTop: CGFloat = 0
+    /// Where the room above the keyboard ends.
+    @State private var bottom: CGFloat = 0
+    /// Counts the times the screenshot should scroll to the target.
+    @State private var reveals = 0
+    @ScaledMetric(relativeTo: .body) private var fieldHeight: CGFloat = 112
+    @ScaledMetric(relativeTo: .footnote) private var toggleHeight: CGFloat = 28
     @FocusState private var composing: Bool
 
+    private var layout: EditorLayout {
+        EditorLayout(
+            window: room,
+            capture: CGSize(width: session.capture.screen.width, height: session.capture.visible.height),
+            field: fieldHeight, toggle: toggleHeight
+        )
+    }
+
     var body: some View {
+        let layout = layout
+        let hasKeyboard = room.height - height > 120
+        // A keyboard leaves no height for the field under the picture, so the field joins the column.
+        let fieldUnder = layout.fieldUnder && !hasKeyboard
+        let side = layout.columns ? layout.side : 0
         NavigationStack {
             ZStack(alignment: .bottom) {
-                ScreenshotCanvas(session: session, panelHeight: panelHeight, panelTop: panelTop)
+                ScreenshotCanvas(session: session, scale: layout.scale, coveredFrom: layout.columns && !fieldUnder ? bottom : fieldTop, reveals: reveals)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.trailing, side)
                     .overlay(alignment: .top) {
                         if let toast = session.toast {
                             Button {
@@ -72,14 +93,33 @@ struct EditorView: View {
                         }
                     }
                     .animation(.snappy, value: session.toast)
+                    .onGeometryChange(for: CGSize.self) { $0.size } action: { room = $0 }
                     .ignoresSafeArea(.keyboard)
-                TargetPanel(session: session, composing: $composing, maxFieldHeight: height * 0.6)
-                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
-                        if panelHeight == 0 { panelHeight = $0.height }
-                        panelTop = $0.minY
-                    }
+                if layout.columns {
+                    // The column's surface, which reaches the screen's edges past the safe area.
+                    Color.clear
+                        .frame(width: side)
+                        .background(Color(white: 0.12), ignoresSafeAreaEdges: [.top, .bottom, .trailing])
+                        .background(alignment: .leading) {
+                            Color.white.opacity(0.08).frame(width: 1).offset(x: -1).ignoresSafeArea(edges: .vertical)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .ignoresSafeArea(.keyboard)
+                        .allowsHitTesting(false)
+                }
+                PanelLayout(columns: layout.columns, fieldUnder: fieldUnder, side: side) {
+                    TargetPanel(session: session, composing: $composing, maxFieldHeight: height * 0.6, narrow: layout.columns && !fieldUnder)
+                        .background(layout.columns ? Color(white: fieldUnder ? 0.08 : 0.12) : Color(white: 0.12))
+                        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { fieldTop = $0 }
+                    ItemList(session: session, fills: layout.columns, showsEmpty: !hasKeyboard) { reveals += 1 }
+                }
+                .animation(.snappy, value: fieldUnder)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+                    height = $0.height
+                    bottom = $0.maxY
+                }
             }
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+            .onChange(of: hasKeyboard) { if hasKeyboard { reveals += 1 } }
             .background(Color(white: 0.08).ignoresSafeArea())
             .alert("Discard feedback?", isPresented: $confirmsClose) {
                 Button("Discard", role: .destructive, action: dismiss)
@@ -150,13 +190,44 @@ struct EditorView: View {
     }
 }
 
+/// Places the field and the items: stacked at the bottom, or the items in a column with the field
+/// under the picture or on top of the column. One layout for all three, because a field that moves
+/// between containers is made again, and loses its focus and the keyboard.
+private struct PanelLayout: Layout {
+    let columns: Bool
+    let fieldUnder: Bool
+    let side: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions()
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let (field, items) = (subviews[0], subviews[1])
+        let fieldWidth = columns && !fieldUnder ? side : bounds.width - (columns ? side : 0)
+        let fieldHeight = field.sizeThatFits(ProposedViewSize(width: fieldWidth, height: nil)).height
+        let fieldSize = ProposedViewSize(width: fieldWidth, height: fieldHeight)
+        if !columns {
+            let itemsHeight = items.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil)).height
+            field.place(at: CGPoint(x: bounds.minX, y: bounds.maxY - itemsHeight - fieldHeight), proposal: fieldSize)
+            items.place(at: CGPoint(x: bounds.minX, y: bounds.maxY - itemsHeight), proposal: ProposedViewSize(width: bounds.width, height: itemsHeight))
+            return
+        }
+        let top = fieldUnder ? 0 : fieldHeight
+        field.place(at: CGPoint(x: bounds.maxX - (fieldUnder ? bounds.width : side), y: fieldUnder ? bounds.maxY - fieldHeight : bounds.minY), proposal: fieldSize)
+        items.place(at: CGPoint(x: bounds.maxX - side, y: bounds.minY + top), proposal: ProposedViewSize(width: side, height: max(bounds.height - top, 0)))
+    }
+}
+
 /// The screenshot scrolls behind the panel, so a full-length capture can be read end to end and
 /// the bottom stays reachable while the keyboard is up. The scale fits the part that was on
 /// screen, keeping a normal capture fully in view, and a pinch zooms in on small targets.
 private struct ScreenshotCanvas: View {
     let session: Session
-    let panelHeight: CGFloat
-    let panelTop: CGFloat
+    let scale: CGFloat
+    /// Where the panel or the keyboard starts to cover the screenshot, in the window.
+    let coveredFrom: CGFloat
+    let reveals: Int
     @State private var zoom = ZoomLevel()
     @State private var liveStroke = LiveStrokeHost()
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -164,18 +235,14 @@ private struct ScreenshotCanvas: View {
     var body: some View {
         GeometryReader { proxy in
             let capture = session.capture
-            let widthFit = (proxy.size.width - 24) / capture.screen.width
-            // Keep small targets tappable, but don't force a cover-screen capture to fill half
-            // the unfolded display at the expense of the rows at the bottom.
-            let minimumScale = min(widthFit, 1) / 2
-            let scale = max(min(widthFit, (proxy.size.height - panelHeight - 16) / capture.visible.height), minimumScale, 0.05)
             let size = CGSize(width: capture.screen.width * scale, height: capture.screen.height * scale)
-            let bottom = max(proxy.frame(in: .global).maxY - panelTop, panelHeight) + 8
+            let covered = max(proxy.frame(in: .global).maxY - coveredFrom, 0)
             ZoomableScroll(
-                contentSize: size, top: 8, bottom: bottom, initialOffset: capture.visible.minY * scale, zoom: zoom,
+                contentSize: size, top: 8, bottom: covered + 8, initialOffset: capture.visible.minY * scale, zoom: zoom,
                 isDrawing: session.isDrawing, scale: scale, captureSize: capture.screen,
                 activeColor: Palette.uiColor(session.drawColorIndex),
                 liveStroke: liveStroke,
+                target: session.target.kind == .screen ? nil : session.target.frame, reveals: reveals,
                 onCommitStroke: { session.addStroke($0) },
                 content: canvas(size: size, scale: scale).dynamicTypeSize(dynamicTypeSize)
             )
@@ -196,7 +263,7 @@ private struct ScreenshotCanvas: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel("Undo stroke")
                     .padding(.trailing, 12)
-                    .padding(.bottom, max(0, proxy.frame(in: .global).maxY - panelTop) + 8)
+                    .padding(.bottom, covered + 8)
                 }
             }
         }
@@ -364,6 +431,8 @@ private struct ZoomableScroll<Content: View>: UIViewRepresentable {
     let captureSize: CGSize
     let activeColor: UIColor
     let liveStroke: LiveStrokeHost
+    let target: CGRect?
+    let reveals: Int
     let onCommitStroke: ([CGPoint]) -> Void
     let content: Content
 
@@ -413,6 +482,16 @@ private struct ZoomableScroll<Content: View>: UIViewRepresentable {
         coordinator.updateDrawing(on: scroll, enabled: isDrawing)
         scroll.margins = (top, bottom)
         scroll.setNeedsLayout()
+        guard coordinator.reveals != reveals else { return }
+        coordinator.reveals = reveals
+        guard let target else { return }
+        let factor = scale * scroll.zoomScale
+        let frame = CGRect(x: target.minX * factor, y: target.minY * factor, width: target.width * factor, height: target.height * factor)
+        // After this update, when the insets for the keyboard are in place.
+        DispatchQueue.main.async {
+            scroll.layoutIfNeeded()
+            scroll.scrollRectToVisible(frame.insetBy(dx: 0, dy: -12), animated: true)
+        }
     }
 
     @MainActor
@@ -424,6 +503,7 @@ private struct ZoomableScroll<Content: View>: UIViewRepresentable {
         var scale: CGFloat = 1
         var captureSize: CGSize = .zero
         var activeColor: UIColor = .red
+        var reveals = 0
         private let strokeRecognizer = StrokeGestureRecognizer()
         private var rawPoints: [CGPoint] = []
         private weak var scrollView: UIScrollView?
@@ -640,7 +720,7 @@ private struct BoxBadge: View {
             .frame(minWidth: 16, minHeight: 16)
             .background(color, in: Circle())
             .scaleEffect(1 / zoom, anchor: .topLeading)
-            .offset(x: frame.minX * scale - 6 / zoom, y: frame.minY * scale - 6 / zoom)
+            .offset(x: frame.minX * scale - 8 / zoom, y: frame.minY * scale - 8 / zoom)
             .allowsHitTesting(false)
     }
 }
@@ -731,34 +811,31 @@ private struct TargetPanel: View {
     @Bindable var session: Session
     var composing: FocusState<Bool>.Binding
     let maxFieldHeight: CGFloat
+    /// Whether it sits in the column, where the buttons go under the text to leave it the width.
+    let narrow: Bool
     @ScaledMetric(relativeTo: .body) private var lineHeight = UIFont.preferredFont(
         forTextStyle: .body, compatibleWith: UITraitCollection(preferredContentSizeCategory: .large)
     ).lineHeight
 
     var body: some View {
         let target = session.target
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             if session.path.count > 1 {
                 Chain(session: session)
             } else {
                 Text(session.mode == .draw ? "Draw on the screenshot, or type @ to reference an element or a drawing." : "Tap the screenshot to pick a component.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
+                    .frame(minHeight: 32)
             }
             if session.isReferencing || session.drawingReference != nil {
                 ReferencePicker(session: session)
             }
             HStack(alignment: .bottom, spacing: 8) {
-                if let editing = session.editing {
-                    Text("\(editing.number)")
-                        .font(.caption.bold())
-                        .foregroundStyle(.white)
-                        .frame(width: 22, height: 22)
-                        .background(Palette.color(editing.number - 1), in: Circle())
-                        .padding(.bottom, 8)
-                        .accessibilityLabel("Editing item \(editing.number)")
-                }
-                HStack(alignment: .bottom, spacing: 6) {
+                if !narrow { number.padding(.bottom, 8) }
+                // `AnyLayout`, because the field would lose its focus in a new container.
+                let fieldLayout = narrow ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(alignment: .bottom, spacing: 6))
+                fieldLayout {
                     TextField(
                         target.id == 0 && !session.strokes.isEmpty ? "Describe the drawing…" : "Feedback on \(target.name)…",
                         text: $session.text,
@@ -767,51 +844,74 @@ private struct TargetPanel: View {
                         .lineLimit(1...max(Int((maxFieldHeight - 16) / lineHeight), 1))
                         .focused(composing)
                         .accessibilityLabel("Feedback text")
-                    if let editing = session.editing {
-                        clear("Remove item \(editing.number)")
-                    } else if !session.text.isEmpty || !session.strokes.isEmpty {
-                        clear("Clear feedback")
+                    HStack(alignment: .bottom, spacing: 6) {
+                        if narrow {
+                            number.frame(minHeight: 28)
+                            Spacer(minLength: 0)
+                        }
+                        if let editing = session.editing {
+                            clear("Remove item \(editing.number)")
+                        } else if !session.text.isEmpty || !session.strokes.isEmpty {
+                            clear("Clear feedback")
+                        }
+                        modeButton
+                        if narrow { submitButton }
                     }
-                    Button {
-                        session.finishDrawingReference()
-                        session.mode = session.mode == .draw ? .select : .draw
-                    } label: {
-                        Image(systemName: "pencil")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(session.mode == .draw ? .white : .secondary)
-                            .frame(width: 28, height: 28)
-                            .background(
-                                session.mode == .draw ? Palette.color(session.activeColorIndex) : Color.clear,
-                                in: Circle()
-                            )
-                            .frame(minWidth: 30, minHeight: lineHeight)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(session.mode == .draw ? "Switch to select mode" : "Switch to draw mode")
-                    .accessibilityAddTraits(session.mode == .draw ? .isSelected : [])
                 }
                 .padding(.leading, 12)
                 .padding(.trailing, 6)
                 .padding(.vertical, 6)
                 .background(Color(white: 0.18), in: RoundedRectangle(cornerRadius: 18))
-                Button(
-                    session.editing == nil ? "Add feedback" : "Save feedback",
-                    systemImage: session.editing == nil ? "arrow.up.circle.fill" : "checkmark.circle.fill"
-                ) {
-                    session.submit()
-                    composing.wrappedValue = false
-                }
-                    .labelStyle(.iconOnly)
-                    .font(.title)
-                    .disabled(!session.canSubmit)
-            }
-            if !session.items.isEmpty {
-                ItemList(session: session)
+                if !narrow { submitButton }
             }
         }
-        .padding(16)
-        .background(Color(white: 0.12))
+        .padding(12)
+    }
+
+    @ViewBuilder
+    private var number: some View {
+        if let editing = session.editing {
+            Text("\(editing.number)")
+                .font(.caption.bold())
+                .foregroundStyle(.white)
+                .frame(width: 22, height: 22)
+                .background(Palette.color(editing.number - 1), in: Circle())
+                .accessibilityLabel("Editing item \(editing.number)")
+        }
+    }
+
+    private var modeButton: some View {
+        Button {
+            session.finishDrawingReference()
+            session.mode = session.mode == .draw ? .select : .draw
+        } label: {
+            Image(systemName: "pencil")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(session.mode == .draw ? .white : .secondary)
+                .frame(width: 28, height: 28)
+                .background(
+                    session.mode == .draw ? Palette.color(session.activeColorIndex) : Color.clear,
+                    in: Circle()
+                )
+                .frame(minWidth: 30, minHeight: lineHeight)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(session.mode == .draw ? "Switch to select mode" : "Switch to draw mode")
+        .accessibilityAddTraits(session.mode == .draw ? .isSelected : [])
+    }
+
+    private var submitButton: some View {
+        Button(
+            session.editing == nil ? "Add feedback" : "Save feedback",
+            systemImage: session.editing == nil ? "arrow.up.circle.fill" : "checkmark.circle.fill"
+        ) {
+            session.submit()
+            composing.wrappedValue = false
+        }
+        .labelStyle(.iconOnly)
+        .font(.title)
+        .disabled(!session.canSubmit)
     }
 
     private func clear(_ label: String) -> some View {
@@ -898,43 +998,77 @@ private struct ReferencePicker: View {
     }
 }
 
-/// Every item under the field. Tapping one edits it, or picks it while the text ends in `@`. It
-/// starts closed on a phone, where it would cover the screenshot.
+/// Every item, in the column beside the screenshot or under the field. Tapping one edits it, or picks
+/// it while the text ends in `@`. Under the field it starts closed, since it covers the screenshot.
 private struct ItemList: View {
     let session: Session
-    @Environment(\.horizontalSizeClass) private var sizeClass
-    @State private var isOpen: Bool?
+    /// Whether it fills a column, where it is always open.
+    let fills: Bool
+    let showsEmpty: Bool
+    let reveal: () -> Void
+    @State private var isOpen = false
 
     var body: some View {
-        let open = isOpen ?? (sizeClass == .regular)
-        VStack(alignment: .leading, spacing: 6) {
-            Button {
-                withAnimation(.snappy) { isOpen = !open }
-            } label: {
-                HStack(spacing: 4) {
-                    Text(session.items.count == 1 ? "1 item" : "\(session.items.count) items")
-                    Image(systemName: "chevron.down")
-                        .font(.caption2.bold())
-                        .rotationEffect(.degrees(open ? 0 : -90))
+        if fills {
+            if !session.items.isEmpty {
+                list
+            } else if showsEmpty {
+                VStack(spacing: 2) {
+                    Text("No feedback yet").font(.subheadline.weight(.semibold))
+                    Text("Each note you add is listed here.").font(.footnote).foregroundStyle(.secondary)
                 }
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(12)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                Color.clear
             }
-            .buttonStyle(.plain)
-            .accessibilityValue(open ? "Expanded" : "Collapsed")
-            if open {
-                ScrollView {
-                    VStack(spacing: 4) {
-                        ForEach(session.items) { item in
-                            row(item)
-                        }
-                    }
+        } else if session.items.isEmpty {
+            Color.clear.frame(height: 0)
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
+                toggle
+                if isOpen {
+                    list.frame(maxHeight: 220).fixedSize(horizontal: false, vertical: true)
                 }
-                .scrollBounceBehavior(.basedOnSize)
-                .frame(maxHeight: sizeClass == .regular ? 360 : 220)
-                .fixedSize(horizontal: false, vertical: true)
             }
+            .padding(.bottom, 12)
+            .background(Color(white: 0.12))
         }
+    }
+
+    private var toggle: some View {
+        Button {
+            withAnimation(.snappy) { isOpen.toggle() }
+        } label: {
+            HStack(spacing: 4) {
+                Text(session.items.count == 1 ? "1 item" : "\(session.items.count) items")
+                Image(systemName: "chevron.down")
+                    .font(.caption2.bold())
+                    .rotationEffect(.degrees(isOpen ? 0 : -90))
+            }
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(isOpen ? "Expanded" : "Collapsed")
+    }
+
+    private var list: some View {
+        ScrollView {
+            VStack(spacing: 6) {
+                ForEach(session.items) { item in
+                    row(item)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, fills ? 12 : 0)
+            .padding(.bottom, fills ? 12 : 0)
+        }
+        .scrollBounceBehavior(.basedOnSize)
     }
 
     private func row(_ item: FeedbackItem) -> some View {
@@ -945,7 +1079,10 @@ private struct ItemList: View {
         let border: Color = isReferenced ? .cyan : item.id == session.editing?.id ? .yellow : .clear
         return SwipeToRemove {
             guard !isDisabled else { return }
-            if session.isReferencing { session.pickReference(item.target) } else { session.editItem(item.id) }
+            if session.isReferencing { session.pickReference(item.target) } else {
+                session.editItem(item.id)
+                reveal()
+            }
         } remove: {
             session.remove(item.id)
         } content: {
@@ -968,7 +1105,7 @@ private struct ItemList: View {
                     if item.text.isEmpty {
                         Text("Drawing").font(.subheadline).italic().foregroundStyle(.secondary)
                     } else {
-                        Text(item.text).font(.subheadline).lineLimit(2)
+                        Text(item.text).font(.subheadline).lineLimit(fills ? 4 : 2)
                     }
                 }
                 Spacer(minLength: 0)
@@ -1053,7 +1190,8 @@ private struct SwipeToRemove<Content: View>: View {
 }
 
 /// The target between its parent and its child on the picked path. Stepping to either moves the
-/// target, and the neighbors follow.
+/// target, and the neighbors follow. The parent stays at one end and the child at the other, so
+/// several steps are several taps in one place.
 private struct Chain: View {
     let session: Session
     @State private var showsInfo = false
@@ -1062,8 +1200,9 @@ private struct Chain: View {
         let path = session.path
         let level = min(session.level, path.count - 1)
         HStack(spacing: 8) {
-            neighbor(level + 1 < path.count ? path[level + 1] : nil, isParent: true) { session.step(to: level + 1) }
-                .frame(minWidth: 90, maxWidth: .infinity, alignment: .leading)
+            if level + 1 < path.count {
+                neighbor(path[level + 1], isParent: true) { session.step(to: level + 1) }
+            }
             HStack(spacing: 4) {
                 Button { showsInfo = true } label: {
                     Text(session.target.title)
@@ -1090,31 +1229,30 @@ private struct Chain: View {
                 .contentShape(Rectangle().inset(by: -6))
             }
             .layoutPriority(1)
-            neighbor(level > 0 ? path[level - 1] : nil, isParent: false) { session.step(to: level - 1) }
-                .frame(minWidth: 90, maxWidth: .infinity, alignment: .trailing)
+            Spacer(minLength: 0)
+            if level > 0 {
+                neighbor(path[level - 1], isParent: false) { session.step(to: level - 1) }
+            }
         }
+        .frame(minHeight: 32)
     }
 
-    @ViewBuilder
-    private func neighbor(_ node: Node?, isParent: Bool, action: @escaping () -> Void) -> some View {
-        if let node {
-            Button(action: action) {
-                HStack(spacing: 3) {
-                    if isParent { Image(systemName: "chevron.left").font(.caption2.bold()) }
-                    Text(node.name).lineLimit(1)
-                    if !isParent { Image(systemName: "chevron.right").font(.caption2.bold()) }
-                }
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(Color(white: 0.2), in: Capsule())
+    private func neighbor(_ node: Node, isParent: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 3) {
+                if isParent { Image(systemName: "chevron.left").font(.caption2.bold()) }
+                Text(node.name).lineLimit(1)
+                if !isParent { Image(systemName: "chevron.right").font(.caption2.bold()) }
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Select \(isParent ? "parent" : "child"), \(node.title)")
-        } else {
-            Color.clear.frame(height: 1)
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Color(white: 0.2), in: Capsule())
         }
+        .buttonStyle(.plain)
+        .frame(minWidth: 56)
+        .accessibilityLabel("Select \(isParent ? "parent" : "child"), \(node.title)")
     }
 }
 

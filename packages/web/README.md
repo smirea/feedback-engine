@@ -245,7 +245,7 @@ The editor works as on iOS, with these differences:
 - To point at a drawing in the text, type `@`, click **Draw** beside the hint, and drag on the screenshot (one finger on a touch screen, while two still pan and pinch). The first stroke replaces the `@` with a token such as `@2_Drawing`, with its own number and color, and further strokes add to that drawing until you type, click **Done**, or press Escape. Undoing its only stroke brings the `@` back.
 - Hold Ctrl and scroll, or pinch on a trackpad, to zoom up to 4×.
 - Enter adds the feedback. Shift with Enter adds a line.
-- Each item in the list under the field has an x that removes it, in place of the swipe on iOS.
+- Each item in the list has an x that removes it, in place of the swipe on iOS.
 - **Share** lists the destinations that have no button beside it, then **Image**, **Data**, and **Image + Data**, then **New Webhook**. **Data** is `feedback.json`, or a `feedback.zip` of it and the app's [files](#attach-state-to-reproduce-a-report) when there are any. **Image + Data** is always one `feedback.zip`. Each export then offers **Copy Feedback**, **Save File**, and, where the browser can share files, **Share…**. A browser takes one clipboard item per copy, so copying **Image + Data** puts one item on the clipboard with the image and the JSON, and the place you paste into picks the one it reads.
 
 ## Post to ProcrastiMate
