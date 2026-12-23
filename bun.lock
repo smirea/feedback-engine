@@ -57,7 +57,7 @@
     },
     "packages/web": {
       "name": "@stefan.inc/feedback-engine",
-      "version": "1.17.2",
+      "version": "1.17.3",
       "bin": {
         "feedback-engine": "./src/cli/index.js",
       },
