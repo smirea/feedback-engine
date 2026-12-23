@@ -228,7 +228,8 @@
     const viewport = visualViewport;
     let squeezed = false;
     let typing = false;
-    let turned = false;
+    /** The least height since the window turned with a keyboard up. */
+    let turned: number | undefined;
     let leaving: ReturnType<typeof setTimeout> | undefined;
     const measure = () =>
       untrack(() => {
@@ -240,10 +241,11 @@
           Number.parseFloat(style.paddingRight);
         const height = node.clientHeight - inset;
         const shrunk = touch && typing && width === room.width && height < room.height;
-        if (!typing) turned = false;
-        else if (width !== room.width) turned = squeezed;
-        else if (height - room.height > 120) turned = false;
-        squeezed = turned || (shrunk && room.height - height > 120);
+        if (!typing) turned = undefined;
+        else if (width !== room.width) turned = squeezed ? height : undefined;
+        else if (turned !== undefined)
+          turned = height - turned > 120 ? undefined : Math.min(turned, height);
+        squeezed = turned !== undefined || (shrunk && room.height - height > 120);
         if (!shrunk && (width !== room.width || height !== room.height)) room = { width, height };
         // A page the user zoomed into has a small viewport and no keyboard.
         const covered =
@@ -2083,10 +2085,16 @@
 
   /* A second line would push Send under the keyboard. */
   strong.picked,
-  .chainless .picked {
+  .chainless .picked,
+  .keyboard.columns :is(.picked, .hint) {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .keyboard.columns:not(.chainless) .hint {
+    display: block;
+    line-height: 32px;
   }
 
   .insert,
