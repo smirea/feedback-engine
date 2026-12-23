@@ -7,6 +7,8 @@ import {
   type Capture,
   type ContextEntry,
   type Frame,
+  type Point,
+  type Size,
 } from "../core/index.ts";
 import { makeFiles, type FeedbackFile, type FileFailure } from "./files.ts";
 import { readScene, type Scene } from "./scene.ts";
@@ -63,7 +65,25 @@ function metadata(options: CaptureOptions): ContextEntry[] {
   }
 }
 
-function environment(options: CaptureOptions, date: Date): ContextEntry[] {
+/**
+ * The window's size. On iOS, `innerWidth` and `innerHeight` shrink to the part left by a keyboard or a zoom, and the
+ * scroller's own size does not. Elsewhere the scroller leaves out its scroll bars, and the first two are larger.
+ */
+function windowSize(): Size {
+  const { clientWidth, clientHeight } = document.scrollingElement ?? document.documentElement;
+  return { width: Math.max(innerWidth, clientWidth), height: Math.max(innerHeight, clientHeight) };
+}
+
+/** How far the page is scrolled. On iOS, `scrollX` and `scrollY` add how far a keyboard or a zoom moved the view over it. */
+const pageScroll = (): Point =>
+  visualViewport
+    ? {
+        x: visualViewport.pageLeft - visualViewport.offsetLeft,
+        y: visualViewport.pageTop - visualViewport.offsetTop,
+      }
+    : { x: scrollX, y: scrollY };
+
+function environment(options: CaptureOptions, date: Date, window: Size): ContextEntry[] {
   const entries: (ContextEntry | false | undefined)[] = [
     { name: "App", value: options.app ?? (document.title || location.hostname) },
     ...metadata(options),
@@ -72,7 +92,7 @@ function environment(options: CaptureOptions, date: Date): ContextEntry[] {
     { name: "Device", value: browser() },
     {
       name: "Display",
-      value: `${innerWidth} × ${innerHeight} px @${Math.round(devicePixelRatio * 100) / 100}x · ${matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"} mode`,
+      value: `${window.width} × ${window.height} px @${Math.round(devicePixelRatio * 100) / 100}x · ${matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"} mode`,
     },
     { name: "Captured", value: date.toISOString().replace(/\.\d+Z$/, "Z") },
   ];
@@ -101,7 +121,8 @@ function cropped(scene: Scene, top: number, height: number): Scene {
  */
 function readPage(options: CaptureOptions) {
   const date = new Date();
-  const scroll = { x: scrollX, y: scrollY };
+  const scroll = pageScroll();
+  const view = { left: scrollX, top: scrollY };
   const context = options.context.flatMap(({ name, value }) => {
     try {
       return [{ name, value: describe(value(), contextLimit) ?? "" }];
@@ -114,11 +135,12 @@ function readPage(options: CaptureOptions) {
   const moved = scroll.x !== 0 || scroll.y !== 0;
   if (moved) scrollTo({ left: 0, top: 0, behavior: "instant" });
   const page = readScene(scroll);
-  if (moved) scrollTo({ left: scroll.x, top: scroll.y, behavior: "instant" });
+  if (moved) scrollTo({ ...view, behavior: "instant" });
 
+  const window = windowSize();
   const { top, height } = captureRange(
     page.size.height,
-    innerHeight,
+    window.height,
     scroll.y,
     Math.floor(captureLimit / devicePixelRatio),
     page.nodes.filter((node) => node.layer === 0).map((node) => node.frame),
@@ -127,9 +149,9 @@ function readPage(options: CaptureOptions) {
   const capture: Capture = {
     date,
     size: scene.size,
-    visible: { x: scroll.x, y: scroll.y - top, width: innerWidth, height: innerHeight },
+    visible: { x: scroll.x, y: scroll.y - top, ...window },
     nodes: buildTree(scene),
-    environment: environment(options, date),
+    environment: environment(options, date, window),
     context,
     screenName: document.title || undefined,
   };

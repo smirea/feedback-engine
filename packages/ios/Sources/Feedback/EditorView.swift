@@ -108,7 +108,7 @@ struct EditorView: View {
                         .allowsHitTesting(false)
                 }
                 PanelLayout(columns: layout.columns, fieldUnder: fieldUnder, side: side) {
-                    TargetPanel(session: session, composing: $composing, maxFieldHeight: height * 0.6, narrow: layout.columns && !fieldUnder)
+                    TargetPanel(session: session, composing: $composing, height: height, narrow: layout.columns && !fieldUnder, hasKeyboard: hasKeyboard)
                         .background(layout.columns ? Color(white: fieldUnder ? 0.08 : 0.12) : Color(white: 0.12))
                         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { fieldTop = $0 }
                     ItemList(session: session, fills: layout.columns, showsEmpty: !hasKeyboard) { reveals += 1 }
@@ -242,7 +242,7 @@ private struct ScreenshotCanvas: View {
                 isDrawing: session.isDrawing, scale: scale, captureSize: capture.screen,
                 activeColor: Palette.uiColor(session.drawColorIndex),
                 liveStroke: liveStroke,
-                target: session.target.kind == .screen ? nil : session.target.frame, reveals: reveals,
+                target: session.target.kind == .screen ? Strokes.bounds(of: session.strokes) : session.target.frame, reveals: reveals,
                 onCommitStroke: { session.addStroke($0) },
                 content: canvas(size: size, scale: scale).dynamicTypeSize(dynamicTypeSize)
             )
@@ -468,16 +468,13 @@ private struct ZoomableScroll<Content: View>: UIViewRepresentable {
         host.rootView = content
         if scroll.baseSize != contentSize {
             let zoom = scroll.zoomScale
-            // The panel's first measurement and folding the device both change the canvas scale.
-            // Keep the same screenshot point at the top instead of keeping the old pixel offset.
-            let offset = scroll.pendingOffset ?? (scroll.contentOffset.y + scroll.contentInset.top)
-            let scaledOffset = scroll.baseSize.height > 0 ? offset * contentSize.height / scroll.baseSize.height : initialOffset
+            if scroll.baseSize == .zero { scroll.seen.y = initialOffset / contentSize.height }
             scroll.zoomScale = 1
             host.view.frame = CGRect(origin: .zero, size: contentSize)
             scroll.contentSize = contentSize
             scroll.baseSize = contentSize
             scroll.zoomScale = zoom
-            scroll.pendingOffset = scaledOffset
+            scroll.placedIn = nil
         }
         coordinator.updateDrawing(on: scroll, enabled: isDrawing)
         scroll.margins = (top, bottom)
@@ -592,6 +589,16 @@ private struct ZoomableScroll<Content: View>: UIViewRepresentable {
 
         func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
             zoom.scale = scale
+            (scrollView as? CanvasScrollView)?.remember()
+        }
+
+        func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            guard scrollView.isTracking || scrollView.isDecelerating || scrollView.isZooming else { return }
+            (scrollView as? CanvasScrollView)?.remember()
+        }
+
+        func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+            (scrollView as? CanvasScrollView)?.remember()
         }
     }
 }
@@ -666,7 +673,17 @@ private final class CanvasScrollView: UIScrollView {
     weak var canvas: UIView?
     var baseSize = CGSize.zero
     var margins: (top: CGFloat, bottom: CGFloat) = (0, 0)
-    var pendingOffset: CGFloat?
+    /// Where the person left the canvas, as fractions of its size. The panel's first measurement and
+    /// folding the device change the canvas scale, and folding passes through sizes that move the
+    /// content, so the place to return to is remembered and never read back from the scroll view.
+    var seen = CGPoint.zero
+    /// The size `seen` was last applied for.
+    var placedIn: CGSize?
+
+    func remember() {
+        guard contentSize.width > 0, contentSize.height > 0 else { return }
+        seen = CGPoint(x: (contentOffset.x + contentInset.left) / contentSize.width, y: (contentOffset.y + contentInset.top) / contentSize.height)
+    }
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -680,11 +697,13 @@ private final class CanvasScrollView: UIScrollView {
             right: max((bounds.width - size.width) / 2, 0)
         )
         if contentInset != inset { contentInset = inset }
-        if let offset = pendingOffset, size.height > 0 {
-            pendingOffset = nil
-            let highest = max(size.height + inset.bottom - bounds.height, -inset.top)
-            contentOffset = CGPoint(x: -inset.left, y: min(max(offset - inset.top, -inset.top), highest))
-        }
+        guard placedIn != bounds.size, size.height > 0 else { return }
+        placedIn = bounds.size
+        func clamp(_ offset: CGFloat, start: CGFloat, end: CGFloat) -> CGFloat { min(max(offset - start, -start), max(end, -start)) }
+        contentOffset = CGPoint(
+            x: clamp(seen.x * size.width, start: inset.left, end: size.width + inset.right - bounds.width),
+            y: clamp(seen.y * size.height, start: inset.top, end: size.height + inset.bottom - bounds.height)
+        )
     }
 }
 
@@ -810,17 +829,31 @@ private struct DrawingBadge: View {
 private struct TargetPanel: View {
     @Bindable var session: Session
     var composing: FocusState<Bool>.Binding
-    let maxFieldHeight: CGFloat
+    /// The room it can grow into, above the keyboard.
+    let height: CGFloat
     /// Whether it sits in the column, where the buttons go under the text to leave it the width.
     let narrow: Bool
+    let hasKeyboard: Bool
     @ScaledMetric(relativeTo: .body) private var lineHeight = UIFont.preferredFont(
         forTextStyle: .body, compatibleWith: UITraitCollection(preferredContentSizeCategory: .large)
     ).lineHeight
 
     var body: some View {
         let target = session.target
+        let picking = session.isReferencing || session.drawingReference != nil
+        // The heights below are for the standard text size.
+        let room = height * 22 / lineHeight
+        // A phone on its side has little room above a keyboard. The row for an `@` takes the chain's
+        // place, and then the buttons go beside the text, so Send stays above the keyboard.
+        let low = narrow && hasKeyboard && room < (picking ? 200 : 160)
+        let narrow = narrow && !(low && picking && room < 136)
+        let margin: CGFloat = low ? 4 : 12
+        let taken = margin * 2 + (low ? 0 : 40) + (picking ? 42 : 0) + (narrow ? 34 : 0) + 12
+        let lines = Int(min(room * 0.6 - 16, room - taken) / 22)
         VStack(alignment: .leading, spacing: 8) {
-            if session.path.count > 1 {
+            if low {
+                EmptyView()
+            } else if session.path.count > 1 {
                 Chain(session: session)
             } else {
                 Text(session.mode == .draw ? "Draw on the screenshot, or type @ to reference an element or a drawing." : "Tap the screenshot to pick a component.")
@@ -841,7 +874,7 @@ private struct TargetPanel: View {
                         text: $session.text,
                         axis: .vertical
                     )
-                        .lineLimit(1...max(Int((maxFieldHeight - 16) / lineHeight), 1))
+                        .lineLimit(1...max(lines, 1))
                         .focused(composing)
                         .accessibilityLabel("Feedback text")
                     HStack(alignment: .bottom, spacing: 6) {
@@ -865,7 +898,8 @@ private struct TargetPanel: View {
                 if !narrow { submitButton }
             }
         }
-        .padding(12)
+        .padding(.horizontal, 12)
+        .padding(.vertical, margin)
     }
 
     @ViewBuilder
@@ -981,7 +1015,10 @@ private struct ReferencePicker: View {
                     .tint(.cyan)
                     .font(.subheadline.weight(.semibold))
             } else {
-                Label(session.items.contains { $0.target > 0 } ? "Tap an element or an item, or" : "Tap an element, or", systemImage: "at")
+                ViewThatFits(in: .horizontal) {
+                    Label(session.items.contains { $0.target > 0 } ? "Tap an element or an item, or" : "Tap an element, or", systemImage: "at")
+                    Label("Tap one, or", systemImage: "at")
+                }
                     .font(.subheadline)
                     .foregroundStyle(.cyan)
                 Spacer(minLength: 0)

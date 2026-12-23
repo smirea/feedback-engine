@@ -26,6 +26,7 @@
   } from "../core/index.ts";
   import { editorLayout } from "../core/editorLayout.ts";
   import type { Screen } from "../dom/capture.ts";
+  import { resetPageZoom } from "../dom/pageZoom.ts";
   import { openProcrastimatePopup, runOnLightClick } from "../dom/procrastimatePopup.ts";
   import {
     buildExport,
@@ -172,8 +173,6 @@
   /** The dialog for a saved webhook, `webhook` unset for a new one. */
   let editing = $state<{ webhook?: SavedWebhook }>();
   const targets = $derived(destinations({ ...engine.options, saved }));
-  const pinned = $derived(pinnedDestinations(targets, engine.options.pinned));
-  const listed = $derived(targets.filter((target) => !pinned.includes(target)));
   let confirmsClose = $state(false);
   let pending = $state<{ format: ExportFormat; ready: Export }>();
   let failure = $state<{ title: string; problem: Problem }>();
@@ -188,6 +187,20 @@
   /** A keyboard leaves no height for the field under the picture, so the field joins the column. */
   const fieldUnder = $derived(layout.fieldUnder && !shown);
   const fit = $derived(layout.scale);
+
+  /** The header's width without its padding, in buttons: each is 44px wide with a 2px gap. */
+  const headerButtons = $derived(((layout.columns ? layout.side : room.width) - 12) / 46);
+  /** Close and Share come first. A pinned destination without room beside them stays in the Share menu. */
+  const pinned = $derived(
+    pinnedDestinations(targets, engine.options.pinned).slice(0, Math.floor(headerButtons - 2)),
+  );
+  const listed = $derived(targets.filter((target) => !pinned.includes(target)));
+
+  /** Whether the row for an `@` is open. */
+  const picking = $derived(view.isReferencing || !!view.drawingReference);
+  /** A low window above a keyboard keeps the field and its buttons whole: the `@` row takes the chain's place first. */
+  const hidesChain = $derived(!!shown && shown.height < (picking ? 215 : 120));
+  const hidesHeader = $derived(!!shown && shown.height < (picking ? 177 : 168));
   const scale = $derived(fit * zoom);
 
   const box = (frame: Frame) =>
@@ -198,17 +211,22 @@
     // On a touch screen, focus would raise the keyboard over the screenshot before anything is picked.
     if (matchMedia("(pointer: fine)").matches) field?.focus();
     else dialog?.focus();
+    if (dialog) resetPageZoom(dialog);
   });
 
   /**
    * Safari shrinks only the visual viewport for a keyboard, and other browsers can shrink the page itself, so the second
-   * counts as a keyboard when just the height drops while a field has focus. An observer, because folding a phone passes
-   * through several window sizes, and a `resize` event can come before the last of them is laid out.
+   * counts as a keyboard when just the height drops while a field has focus. The room keeps its height for as long, since
+   * the page can shrink in several steps. An observer, because folding a phone passes through several window sizes, and a
+   * `resize` event can come before the last of them is laid out.
    */
   $effect(() => {
     if (!dialog) return;
     const node = dialog;
+    const root = node.getRootNode() as ShadowRoot;
     const viewport = visualViewport;
+    let typing = false;
+    let leaving: ReturnType<typeof setTimeout> | undefined;
     const measure = () =>
       untrack(() => {
         const style = getComputedStyle(node);
@@ -218,11 +236,9 @@
           Number.parseFloat(style.paddingLeft) -
           Number.parseFloat(style.paddingRight);
         const height = node.clientHeight - inset;
-        const typing = !!(node.getRootNode() as ShadowRoot).activeElement?.matches(
-          "input, textarea",
-        );
-        const squeezed = touch && typing && width === room.width && room.height - height > 120;
-        if (!squeezed && (width !== room.width || height !== room.height)) room = { width, height };
+        const shrunk = touch && typing && width === room.width && height < room.height;
+        const squeezed = shrunk && room.height - height > 120;
+        if (!shrunk && (width !== room.width || height !== room.height)) room = { width, height };
         // A page the user zoomed into has a small viewport and no keyboard.
         const covered =
           viewport &&
@@ -235,12 +251,29 @@
             : undefined;
         if (next?.top !== shown?.top || next?.height !== shown?.height) shown = next;
       });
+    const focus = (event: Event) => {
+      if (!(event.target as Element).matches("input, textarea")) return;
+      clearTimeout(leaving);
+      typing = true;
+      if (event.type === "focusin") return;
+      // The keyboard still covers the page while it slides away.
+      leaving = setTimeout(() => {
+        typing = false;
+        measure();
+      }, 500);
+    };
+    typing = !!root.activeElement?.matches("input, textarea");
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(node);
     viewport?.addEventListener("resize", measure);
     viewport?.addEventListener("scroll", measure);
+    root.addEventListener("focusin", focus);
+    root.addEventListener("focusout", focus);
     return () => {
+      clearTimeout(leaving);
+      root.removeEventListener("focusin", focus);
+      root.removeEventListener("focusout", focus);
       observer.disconnect();
       viewport?.removeEventListener("resize", measure);
       viewport?.removeEventListener("scroll", measure);
@@ -248,17 +281,17 @@
   });
 
   /** Where the pane is scrolled to, in the capture's own pixels, so a new scale keeps the same part in view. */
-  let seenTop = capture.visible.y;
+  let seen: Point = { x: 0, y: capture.visible.y };
   $effect(() => {
     void fit;
-    untrack(() => pane?.scrollTo({ top: seenTop * scale }));
+    untrack(() => pane?.scrollTo({ left: seen.x * scale, top: seen.y * scale }));
   });
 
-  /** Scrolls the least that brings the target into view. */
+  /** Scrolls the least that brings the target into view, or the drawing of an item without one. */
   async function reveal() {
     await tick();
-    const { target } = view;
-    if (!pane || !canvasEl || target.kind === "screen") return;
+    const frame = view.target.kind === "screen" ? strokeBounds(view.strokes) : view.target.frame;
+    if (!pane || !canvasEl || !frame) return;
     const margin = 16;
     const around = pane.getBoundingClientRect();
     const canvas = canvasEl.getBoundingClientRect();
@@ -267,18 +300,8 @@
         ? start - from - margin
         : Math.max(0, start + length - to + margin);
     pane.scrollBy({
-      left: by(
-        canvas.left + target.frame.x * scale,
-        target.frame.width * scale,
-        around.left,
-        around.right,
-      ),
-      top: by(
-        canvas.top + target.frame.y * scale,
-        target.frame.height * scale,
-        around.top,
-        around.bottom,
-      ),
+      left: by(canvas.left + frame.x * scale, frame.width * scale, around.left, around.right),
+      top: by(canvas.top + frame.y * scale, frame.height * scale, around.top, around.bottom),
       behavior: "smooth",
     });
   }
@@ -493,7 +516,7 @@
   }
 
   function handlePaneScroll() {
-    seenTop = pane!.scrollTop / scale;
+    seen = { x: pane!.scrollLeft / scale, y: pane!.scrollTop / scale };
     sharpen();
     if (activeStroke && activeStroke.pointerType === "mouse") {
       appendLivePoint(clampedPoint(activeStroke.lastClient.x, activeStroke.lastClient.y));
@@ -704,7 +727,8 @@
     class:columns={layout.columns}
     class:under={fieldUnder}
     class:keyboard={shown}
-    class:tight={shown && shown.height < 152}
+    class:chainless={hidesChain}
+    class:headerless={hidesHeader}
     style="--side:{layout.side}px;--room:{shown?.height ?? room.height}px"
   >
     <header>
@@ -717,7 +741,7 @@
       >
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
       </button>
-      <h1>Feedback</h1>
+      <h1>{headerButtons - 2 - pinned.length > 1.8 ? "Feedback" : ""}</h1>
       <div class="menu">
         <button
           type="button"
@@ -1503,7 +1527,8 @@
   }
 
   /* A phone on its side with a keyboard up has room for little more than the field. */
-  .window.tight.columns header {
+  .headerless header,
+  .chainless :is(.chain, .hint) {
     display: none;
   }
 
@@ -1853,10 +1878,12 @@
   }
 
   .panel {
-    display: grid;
+    display: flex;
     grid-area: field;
-    grid-template-columns: minmax(0, 1fr);
+    flex-direction: column;
     gap: 8px;
+    /* Lets the row end at the window's end, where the text scrolls and the buttons stay in view. */
+    min-height: 0;
     padding: 12px;
     background: #1f1f1f;
   }
@@ -1868,6 +1895,15 @@
 
   .columns .panel {
     background: none;
+  }
+
+  .keyboard.columns .panel {
+    gap: 6px;
+    padding-block: 4px;
+  }
+
+  .panel > :not(.compose) {
+    flex: none;
   }
 
   /*
@@ -2083,12 +2119,14 @@
     display: flex;
     align-items: flex-end;
     gap: 8px;
+    min-height: 0;
   }
 
   .field {
     position: relative;
     display: flex;
     align-items: flex-end;
+    align-self: stretch;
     gap: 4px;
     flex: 1;
     min-width: 0;
@@ -2107,6 +2145,7 @@
 
   textarea {
     flex: 1;
+    align-self: stretch;
     min-width: 0;
     min-height: 30px;
     max-height: calc(var(--room) * 0.6);
@@ -2203,15 +2242,23 @@
   }
 
   .columns:not(.under) .field {
-    flex-wrap: wrap;
-    justify-content: flex-end;
+    display: grid;
+    grid-template: auto 30px / 1fr auto auto;
     padding: 5px 44px 5px 14px;
   }
 
   .columns:not(.under) textarea {
     /* The text runs over the send button's side of the padding, which only the row of buttons needs. */
-    flex: 0 0 calc(100% + 34px);
+    grid-column: 1 / -1;
     margin-right: -34px;
+  }
+
+  .columns:not(.under) .clear {
+    grid-area: 2 / 2;
+  }
+
+  .columns:not(.under) .mode {
+    grid-area: 2 / 3;
   }
 
   .columns:not(.under) .send {
