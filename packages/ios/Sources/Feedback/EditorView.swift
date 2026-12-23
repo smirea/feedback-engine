@@ -487,7 +487,7 @@ private struct ZoomableScroll<Content: View>: UIViewRepresentable {
         // After this update, when the insets for the keyboard are in place.
         DispatchQueue.main.async {
             scroll.layoutIfNeeded()
-            scroll.scrollRectToVisible(frame.insetBy(dx: 0, dy: -12), animated: true)
+            scroll.scrollRectToVisible(frame.insetBy(dx: -12, dy: -12), animated: true)
         }
     }
 
@@ -849,7 +849,9 @@ private struct TargetPanel: View {
         let narrow = narrow && !(low && picking && room < 136)
         let margin: CGFloat = low ? 4 : 12
         let taken = margin * 2 + (low ? 0 : 40) + (picking ? 42 : 0) + (narrow ? 34 : 0) + 12
-        let lines = Int(min(room * 0.6 - 16, room - taken) / 22)
+        // Under the screenshot, a long draft scrolls early enough to leave 100pt of it to pick from, and the items' toggle.
+        let kept: CGFloat = self.narrow ? 0 : 128
+        let lines = Int(min(room * 0.6 - 16, room - taken - kept) / 22)
         VStack(alignment: .leading, spacing: 8) {
             if low {
                 EmptyView()
@@ -987,9 +989,7 @@ private struct ReferencePicker: View {
                     .tint(.cyan)
                     .font(.subheadline.weight(.semibold))
             } else if session.drawsReference {
-                Label("Draw on the screenshot to reference the drawing", systemImage: "at")
-                    .font(.subheadline)
-                    .foregroundStyle(.cyan)
+                hint("Draw on the screenshot to reference the drawing", "Draw it, or")
                 Spacer(minLength: 0)
                 Button("Pick instead") { session.drawReference(false) }
                     .buttonStyle(.bordered)
@@ -1015,12 +1015,7 @@ private struct ReferencePicker: View {
                     .tint(.cyan)
                     .font(.subheadline.weight(.semibold))
             } else {
-                ViewThatFits(in: .horizontal) {
-                    Label(session.items.contains { $0.target > 0 } ? "Tap an element or an item, or" : "Tap an element, or", systemImage: "at")
-                    Label("Tap one, or", systemImage: "at")
-                }
-                    .font(.subheadline)
-                    .foregroundStyle(.cyan)
+                hint(session.items.contains { $0.target > 0 } ? "Tap an element or an item, or" : "Tap an element, or", "Tap one, or")
                 Spacer(minLength: 0)
                 Button("Draw", systemImage: "pencil") { session.drawReference(true) }
                     .buttonStyle(.borderedProminent)
@@ -1032,6 +1027,18 @@ private struct ReferencePicker: View {
         .buttonStyle(.bordered)
         .buttonBorderShape(.circle)
         .frame(minHeight: 34)
+    }
+
+    /// One line at any width and text size, down to the icon, because a second line would push Send
+    /// under the keyboard of a phone on its side.
+    private func hint(_ long: String, _ short: String) -> some View {
+        ViewThatFits(in: .horizontal) {
+            Label(long, systemImage: "at")
+            Label(short, systemImage: "at")
+            Label(long, systemImage: "at").labelStyle(.iconOnly)
+        }
+        .font(.subheadline)
+        .foregroundStyle(.cyan)
     }
 }
 

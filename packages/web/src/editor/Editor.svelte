@@ -198,9 +198,9 @@
 
   /** Whether the row for an `@` is open. */
   const picking = $derived(view.isReferencing || !!view.drawingReference);
-  /** A low window above a keyboard keeps the field and its buttons whole: the `@` row takes the chain's place first. */
-  const hidesChain = $derived(!!shown && shown.height < (picking ? 215 : 120));
-  const hidesHeader = $derived(!!shown && shown.height < (picking ? 177 : 168));
+  /** A low window above a keyboard keeps the field and its buttons whole. The chain goes first, and Close last. */
+  const hidesChain = $derived(!!shown && shown.height < (picking ? 215 : 168));
+  const hidesHeader = $derived(!!shown && shown.height < (picking ? 177 : 130));
   const scale = $derived(fit * zoom);
 
   const box = (frame: Frame) =>
@@ -217,7 +217,8 @@
   /**
    * Safari shrinks only the visual viewport for a keyboard, and other browsers can shrink the page itself, so the second
    * counts as a keyboard when just the height drops while a field has focus. The room keeps its height for as long, since
-   * the page can shrink in several steps. An observer, because folding a phone passes through several window sizes, and a
+   * the page can shrink in several steps. When it turns meanwhile, its full height is unknown, so the keyboard counts as
+   * up until the height grows by as much as one. An observer, because folding a phone passes through several window sizes, and a
    * `resize` event can come before the last of them is laid out.
    */
   $effect(() => {
@@ -225,7 +226,9 @@
     const node = dialog;
     const root = node.getRootNode() as ShadowRoot;
     const viewport = visualViewport;
+    let squeezed = false;
     let typing = false;
+    let turned = false;
     let leaving: ReturnType<typeof setTimeout> | undefined;
     const measure = () =>
       untrack(() => {
@@ -237,7 +240,10 @@
           Number.parseFloat(style.paddingRight);
         const height = node.clientHeight - inset;
         const shrunk = touch && typing && width === room.width && height < room.height;
-        const squeezed = shrunk && room.height - height > 120;
+        if (!typing) turned = false;
+        else if (width !== room.width) turned = squeezed;
+        else if (height - room.height > 120) turned = false;
+        squeezed = turned || (shrunk && room.height - height > 120);
         if (!shrunk && (width !== room.width || height !== room.height)) room = { width, height };
         // A page the user zoomed into has a small viewport and no keyboard.
         const covered =
@@ -1553,6 +1559,7 @@
   }
 
   header {
+    position: relative;
     display: flex;
     grid-area: header;
     align-items: center;
@@ -1628,14 +1635,11 @@
     stroke-linejoin: round;
   }
 
-  .menu {
-    position: relative;
-  }
-
+  /* Placed in the header and not at its button, which pinned destinations push to the left. */
   .popup {
     position: absolute;
     top: 48px;
-    right: 0;
+    right: 6px;
     z-index: 4;
     display: grid;
     width: max-content;
@@ -2077,6 +2081,14 @@
     color: #32ade6;
   }
 
+  /* A second line would push Send under the keyboard. */
+  strong.picked,
+  .chainless .picked {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   .insert,
   .choice {
     border: 0;
@@ -2159,6 +2171,15 @@
     field-sizing: content;
     resize: none;
     outline: none;
+  }
+
+  /* Under the screenshot, a long draft scrolls early enough to leave 100px of it to pick from, below the other rows. */
+  .window:not(.columns) textarea {
+    max-height: min(var(--room) * 0.6, var(--room) - 292px);
+  }
+
+  .columns.under textarea {
+    max-height: min(var(--room) * 0.6, var(--room) - 216px);
   }
 
   /* It takes focus on a touch screen, where the field would raise the keyboard. */

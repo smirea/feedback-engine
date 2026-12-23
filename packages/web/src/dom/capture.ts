@@ -70,7 +70,8 @@ function metadata(options: CaptureOptions): ContextEntry[] {
  * scroller's own size does not. Elsewhere the scroller leaves out its scroll bars, and the first two are larger.
  */
 function windowSize(): Size {
-  const { clientWidth, clientHeight } = document.scrollingElement ?? document.documentElement;
+  // A page without a doctype can have no scroller.
+  const { clientWidth = 0, clientHeight = 0 } = document.scrollingElement ?? {};
   return { width: Math.max(innerWidth, clientWidth), height: Math.max(innerHeight, clientHeight) };
 }
 
