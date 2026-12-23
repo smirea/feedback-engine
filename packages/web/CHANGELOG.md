@@ -1,5 +1,11 @@
 # @stefan.inc/feedback-engine
 
+## 1.17.1
+
+### Patch Changes
+
+- a0b877e: The `feedback-accessibility` skill explains labels and roles by what they do for a tap. It no longer asks an app for screen reader support beyond what a capture reads.
+
 ## 1.17.0
 
 ### Minor Changes
