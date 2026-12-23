@@ -26,13 +26,13 @@ In-app feedback packages, one per platform. Read `README.md` for the integration
 # Layout
 
 - `Package.swift` sits at the repository root so apps can add the repo as a Swift package. Its sources are in `packages/ios`.
-- `packages/ios/Sources/Feedback`: the pure core (`Model`, `TreeBuilder`, `Report`, `Describer`, `Session`) compiles on macOS and is unit tested. Files that need UIKit are wrapped in `#if canImport(UIKit)`.
+- `packages/ios/Sources/Feedback`: the pure core (`Model`, `TreeBuilder`, `Report`, `Describer`, `Session`) compiles on macOS and is unit tested. `EditorLayout` is the same rule as the web's `core/editorLayout.ts`: change them together. Files that need UIKit are wrapped in `#if canImport(UIKit)`.
 - `packages/web/skills/feedback-accessibility`: the playbook apps' agents follow to make screens accessible and precise to point at, for every platform. It sits in the web package so npm ships it at the installed version, and `scripts/taps.js` is plain JavaScript so it runs from there with `node` or `bun`. Update it in the same change when tagging, hit-testing, or element collection changes, and keep `taps.js` in step with `hitTest`.
 - `examples/todo-ios`: the demo app. It links the package through a local package reference to `../..`.
 - `package.json` at the root is private: the Bun workspace for `packages/web` and `examples/*`, with the repository's scripts and tools.
 - `packages/web`: the web package `@stefan.inc/feedback-engine`, published to npm from here. It ships source, with no build step. Its `files` list publishes `src`, without the tests, and `skills`, beside the README and `LICENSE`, a copy of the root one. `scripts/check-package.ts`, part of `bun run lint:ci`, fails when the tarball holds anything else.
 - `packages/web/src`: the package's source.
-  - `core`: pure TypeScript, unit tested. The model, hit-testing, annotations, the session rules, the report, the card layout, the tree builder, and the value describer.
+  - `core`: pure TypeScript, unit tested. The model, hit-testing, annotations, the session rules, the report, the card layout, the editor's layout, the tree builder, and the value describer.
   - `dom`: browser code without a framework. The scene reader, the screenshot, the image export, sharing, and the ProcrastiMate client.
   - `editor`: the pill, the Feedback button, and the editor, in Svelte, mounted in a shadow root. Every component has `<svelte:options css="injected" />`, because other styles would not reach inside the shadow root. Keep runes in `.svelte` files. A `.svelte.ts` module with type syntax breaks an app's dev server, which pre-bundles the package from `node_modules` without removing types.
   - `editor/setup.ts`: `setupFeedbackEngine`, which both entry points export.
