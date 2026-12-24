@@ -127,9 +127,12 @@ jobs:
       - name: Install Bun
         if: needs.changes.outputs.web == 'true'
         run: npm install --global "bun@$(cat .bun-version)"
+      # The container's user does not own the checkout, and git, which the postinstall script calls, then refuses it.
       - name: Install dependencies
         if: needs.changes.outputs.web == 'true'
-        run: bun install --frozen-lockfile
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          bun install --frozen-lockfile
       - name: Install Chromium
         if: needs.changes.outputs.web == 'true' && matrix.suite == 'consumer'
         run: bunx playwright install chromium
