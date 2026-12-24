@@ -14,7 +14,7 @@ CI never installs or runs env-manager. The committed `env.ts` validates the envi
 
 Pull requests also run `changeset`, which fails when the web package changed without a changeset since the base. `.changeset/config.json` counts `packages/web/src`, tests aside, and `packages/web/package.json` as changes. The pre-push hook runs the same check against `origin/master`, and nothing else.
 
-Swift runs as two jobs when `Package.swift`, `packages/ios`, `examples/todo-ios`, or `spec/fixtures` change. `package` runs `swift test`, which compiles the package for macOS and runs its tests. `app` compiles `examples/todo-ios` for a generic iOS simulator without signing, which also compiles the package's UIKit files that `swift test` skips. Neither boots a simulator. Both run on GitHub's `xcode-27` image with its installed Xcode and Swift.
+Swift runs as two jobs when `Package.swift`, `packages/ios`, `examples/todo-ios`, or `spec/fixtures` change. `package` runs `swift test`, which compiles the package for macOS and runs its tests. `app` compiles `examples/todo-ios`, unoptimized and for arm64 only, for a generic iOS simulator without signing, which also compiles the package's UIKit files that `swift test` skips. Neither boots a simulator. Both run on GitHub's `xcode-27` image with its installed Xcode and Swift.
 
 ## Releases
 
