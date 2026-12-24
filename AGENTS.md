@@ -9,7 +9,7 @@ In-app feedback packages, one per platform. Read `README.md` for the integration
 - Work on a branch and open a pull request against `master`. Only the maintainer, smirea, pushes to `master` directly.
 - CI runs on every pull request. An automatic Codex review comments on it when it opens. Fix the real findings, resolve their threads, and leave the merge to the maintainer.
 - Before you push, run what CI runs: `bun run lint:ci`, `bun run typecheck`, `bun test`, and `bun run test:web` for web changes, `swift test` for iOS changes. `bun run hooks` installs a commit hook that runs all of them but the browser suite, each only when a file of its stack is staged. The browser suite needs Playwright's browsers once: `bunx playwright install chromium webkit`.
-- Tests follow the `tests` skill. `bun run test:web` is the browser-runtime exception it allows: it checks how the page is read in each browser engine and in each consumer bundler, logic with no runtime but a browser, and it never drives UI. It runs as its own CI job.
+- Tests follow the `tests` skill. `bun run test:web` is the browser-runtime exception it allows: it checks how the page is read in each browser engine and in each consumer bundler, logic with no runtime but a browser, and it never drives UI. CI runs each of its two files as its own job.
 - Some steps below name the maintainer's own tools: T3 Code, `agent-simulator`, `agent-device`, `mpm` (`mac-project-manager`), and a local ProcrastiMate checkout. They are optional. Without them, run the iOS example with `./scripts/run -t simulator --headless` and drive it in Simulator.app, and skip the ProcrastiMate steps that need `~/code/procrastimate` or the `group.com.stefan.shared` App Group.
 
 # Releases
