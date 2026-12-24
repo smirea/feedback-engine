@@ -24,6 +24,7 @@ jobs:
     outputs:
       web: ${{ steps.changes.outputs.web }}
       swift: ${{ steps.changes.outputs.swift }}
+      playwright: ${{ steps.changes.outputs.playwright }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -89,12 +90,24 @@ jobs:
           TASK: ${{ matrix.task }}
         run: bun run "$TASK"
 
+  # Neither suite runs apt: installing WebKit's system libraries from Ubuntu's mirrors stalled runs for 10 to 20 minutes.
+  # `scene` needs WebKit, so it runs in Playwright's image, which holds the browsers and those libraries. `consumer` needs
+  # only Chromium, whose libraries the runner already has.
   web:
-    name: web (Playwright)
+    name: ${{ matrix.suite }} (Playwright)
     needs: changes
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [scene, consumer]
+    # An empty image runs the job on the runner itself.
+    container:
+      image: ${{ needs.changes.outputs.web == 'true' && matrix.suite == 'scene' && format('mcr.microsoft.com/playwright:v{0}-noble', needs.changes.outputs.playwright) || '' }}
+      # Chromium runs out of shared memory on Docker's default.
+      options: --ipc=host
     env:
       CI: "true"
       LEFTHOOK: "0"
@@ -110,40 +123,21 @@ jobs:
         if: needs.changes.outputs.web == 'true'
         with:
           persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      # setup-bun needs unzip, which Playwright's image lacks. Both have npm.
+      - name: Install Bun
         if: needs.changes.outputs.web == 'true'
-        with:
-          bun-version-file: .bun-version
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: needs.changes.outputs.web == 'true'
-        with:
-          path: ~/.bun/install/cache
-          key: ${{ runner.os }}-${{ runner.arch }}-bun-${{ hashFiles('.bun-version') }}-${{ hashFiles('bun.lock', 'bun.lockb') }}
-          restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-bun-${{ hashFiles('.bun-version') }}-
+        run: npm install --global "bun@$(cat .bun-version)"
       - name: Install dependencies
         if: needs.changes.outputs.web == 'true'
         run: bun install --frozen-lockfile
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: needs.changes.outputs.web == 'true'
-        with:
-          path: ~/.cache/ms-playwright
-          key: ${{ runner.os }}-${{ runner.arch }}-playwright-${{ hashFiles('bun.lock', 'bun.lockb') }}
-      - name: Install browsers
-        if: needs.changes.outputs.web == 'true'
-        # The runner's resolver has failed on Ubuntu's mirrors for whole jobs while other hosts resolved. apt then
-        # retries every package until the job's time limit. A public resolver stands in, and if that fails too the
-        # step stops at once.
-        run: |
-          if ! getent hosts archive.ubuntu.com security.ubuntu.com; then
-            sudo rm -f /etc/resolv.conf
-            printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' | sudo tee /etc/resolv.conf
-            getent hosts archive.ubuntu.com security.ubuntu.com
-          fi
-          bunx playwright install --with-deps chromium webkit
+      - name: Install Chromium
+        if: needs.changes.outputs.web == 'true' && matrix.suite == 'consumer'
+        run: bunx playwright install chromium
       - name: Browser tests
         if: needs.changes.outputs.web == 'true'
-        run: bun run test:web
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: bun run "test:web:$SUITE"
 
   swift:
     name: ${{ matrix.task }} (Swift)
