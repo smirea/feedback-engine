@@ -24,8 +24,6 @@ const isSwift = (name: string) =>
   ["packages/ios/", "examples/todo-ios/", "Package.swift", "spec/fixtures/"].some((prefix) =>
     name.startsWith(prefix),
   );
-const common = full || paths.some((name) => name.startsWith(".github/"));
-const web = common || paths.some((name) => !isSwift(name));
-const swift = common || paths.some(isSwift);
+const web = full || paths.some((name) => !isSwift(name));
 
-appendFileSync(output, `web=${web}\nswift=${swift}\n`);
+appendFileSync(output, `web=${web}\n`);

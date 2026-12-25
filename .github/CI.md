@@ -4,7 +4,7 @@
 
 The Bun jobs run on every change, one per root script: `lint:ci`, `typecheck`, `test`, and `build`, the same scripts the commit hook calls. Each times out after 5 minutes. `lint:ci` also runs `scripts/check-features.ts` and `scripts/check-package.ts`.
 
-The web and Swift jobs sit behind `changes`, which runs `scripts/changes.ts`. When their inputs did not change, they report success from a Linux runner, so their checks stay green without a browser run or a macOS runner. Documentation changes are ignored, except under `spec/`, which the checks and tests read. Workflow changes and manual dispatches run every job. Edit `scripts/changes.ts` when the layout changes. A failure in change detection fails those jobs too.
+The web job sits behind `changes`, which runs `scripts/changes.ts`. When its inputs did not change, it reports success without a browser run. Documentation changes are ignored, except under `spec/`, which the checks and tests read. Workflow changes and manual dispatches run it. Edit `scripts/changes.ts` when the layout changes. A failure in change detection fails the web job too.
 
 Actions are pinned to commit SHAs. Dependabot checks for action updates weekly.
 
@@ -12,9 +12,11 @@ The web job runs `test:web`, the browser suite, which reads pages of `examples/t
 
 CI never installs or runs env-manager. The committed `env.ts` validates the environment, and every variable it requires has a default in the tracked `.env`, which Bun loads for the scripts CI runs from the repository root. A job that needs a real credential takes it from a GitHub Actions secret in its `env:`. Keep the defaults harmless and complete enough for CI. Never commit `.env.local`.
 
-Pull requests also run `changeset`, which fails when the web package changed without a changeset since the base. `.changeset/config.json` counts `packages/web/src`, tests aside, and `packages/web/package.json` as changes. The pre-push hook runs the same check against `origin/master`, and nothing else.
+Pull requests also run `changeset`, which fails when the web package changed without a changeset since the base. `.changeset/config.json` counts `packages/web/src`, tests aside, and `packages/web/package.json` as changes. The pre-push hook runs the same check against `origin/master`.
 
-Swift runs as two jobs when `Package.swift`, `packages/ios`, `examples/todo-ios`, or `spec/fixtures` change. `package` runs `swift test`, which compiles the package for macOS and runs its tests. `app` compiles `examples/todo-ios` for a generic iOS simulator without signing, which also compiles the package's UIKit files that `swift test` skips. Neither boots a simulator. Both run on GitHub's `xcode-27` image with its installed Xcode and Swift.
+No CI check needs a Mac. The pre-push hook runs `swift test` when `Package.swift`, `packages/ios`, or `spec/fixtures` change. It targets macOS and skips the package's UIKit files, so build `examples/todo-ios` before you push a change to those.
+
+<!-- Recorded by claude-code/claude-opus-5-6 (unknown) at the user's request of 2026-12-25, for Swift tests in every repo. In two months they caught nothing in 751 finished CI runs, while GitHub cancelled up to 42% of a week's Mac jobs because it had no runner. -->
 
 ## Releases
 

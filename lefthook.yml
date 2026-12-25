@@ -19,10 +19,6 @@ pre-commit:
           - name: test
             glob: "*.{js,mjs,mts,ts,tsx,svelte,json}"
             run: unset $(git rev-parse --local-env-vars); bun run test
-          # `swift test` compiles the package for macOS, so it is also the Swift compile check.
-          - name: swift
-            glob: "{Package.swift,packages/ios/**/*.swift,spec/fixtures/*}"
-            run: unset $(git rev-parse --local-env-vars); swift test
           - name: features
             glob: "spec/features.md"
             run: ./scripts/check-features.ts
@@ -33,3 +29,7 @@ pre-push:
     # Git sets GIT_DIR for a hook in a worktree, and changesets then reads its paths against the wrong folder.
     changeset:
       run: env -u GIT_DIR bunx changeset status --since=origin/master
+    # `swift test` compiles the package for macOS, so it is also the Swift compile check. Nothing in CI repeats it.
+    swift-test:
+      glob: "{Package.swift,packages/ios/**/*.swift,spec/fixtures/*}"
+      run: unset $(git rev-parse --local-env-vars); swift test
