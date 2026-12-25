@@ -165,14 +165,14 @@ function startFaultProxy(dbFile: string) {
       return;
     }
 
-    const connectUpstream = () => {
+    const connectUpstream = (drop: boolean) => {
       const upstream = createConnection({ host: "127.0.0.1", port: serverPort });
       activeSockets.add(upstream);
       upstream.on("close", () => activeSockets.delete(upstream));
       upstream.on("error", () => client.destroy());
       client.on("error", () => upstream.destroy());
 
-      if (mode === "drop") {
+      if (drop) {
         client.once("data", (chunk) => {
           recordRequestLines(chunk);
           upstream.write(chunk);
@@ -181,7 +181,7 @@ function startFaultProxy(dbFile: string) {
             client.destroy();
           }, 50);
         });
-        return;
+        return upstream;
       }
 
       client.on("data", (chunk) => {
@@ -191,6 +191,7 @@ function startFaultProxy(dbFile: string) {
       upstream.on("data", (chunk) => client.write(chunk));
       client.on("end", () => upstream.end());
       upstream.on("end", () => client.end());
+      return upstream;
     };
 
     if (mode === "slow") {
@@ -203,22 +204,11 @@ function startFaultProxy(dbFile: string) {
       setTimeout(() => {
         if (client.destroyed) return;
         client.off("data", onData);
-        const upstream = createConnection({ host: "127.0.0.1", port: serverPort });
-        activeSockets.add(upstream);
-        upstream.on("close", () => activeSockets.delete(upstream));
-        upstream.on("error", () => client.destroy());
-        client.on("error", () => upstream.destroy());
+        const upstream = connectUpstream(false);
         for (const chunk of buffered) upstream.write(chunk);
-        client.on("data", (chunk) => {
-          recordRequestLines(chunk);
-          upstream.write(chunk);
-        });
-        upstream.on("data", (chunk) => client.write(chunk));
-        client.on("end", () => upstream.end());
-        upstream.on("end", () => client.end());
       }, delayMs);
     } else {
-      connectUpstream();
+      connectUpstream(mode === "drop");
     }
   });
 
