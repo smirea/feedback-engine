@@ -8,7 +8,7 @@
 
 <!-- Only transform and opacity animate: the browser runs those off the main thread, which the capture keeps busy. -->
 <div class="bar" aria-hidden="true"></div>
-<div class="notice" role="status">Capturing…</div>
+<div class="notice frosted" role="status">Capturing…</div>
 {#if point}
   <div class="ripple" style="left:{point.x}px; top:{point.y}px" aria-hidden="true">
     <span></span>
@@ -44,16 +44,6 @@
     top: max(10px, env(safe-area-inset-top));
     left: 50%;
     padding: 10px 16px;
-    border: 1px solid rgb(255 255 255 / 0.35);
-    border-radius: 999px;
-    background: rgb(40 40 44 / 0.72);
-    backdrop-filter: blur(18px) saturate(1.6);
-    -webkit-backdrop-filter: blur(18px) saturate(1.6);
-    box-shadow: 0 8px 28px rgb(0 0 0 / 0.28);
-    color: white;
-    font:
-      600 15px/1 system-ui,
-      sans-serif;
     transform: translateX(-50%);
     animation: appear 0.2s ease-out both;
   }

@@ -42,3 +42,19 @@
     <Editor {engine} screen={shown.screen} />
   {/key}
 {/if}
+
+<style>
+  /* The frosted capsule that the pill, the hold, and the capture notice share. */
+  :global(.frosted) {
+    border: 1px solid rgb(255 255 255 / 0.35);
+    border-radius: 999px;
+    background: rgb(40 40 44 / 0.72);
+    backdrop-filter: blur(18px) saturate(1.6);
+    -webkit-backdrop-filter: blur(18px) saturate(1.6);
+    box-shadow: 0 8px 28px rgb(0 0 0 / 0.28);
+    color: white;
+    font:
+      600 15px/1 system-ui,
+      sans-serif;
+  }
+</style>

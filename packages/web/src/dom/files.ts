@@ -53,20 +53,16 @@ export async function makeFiles(
   files: FeedbackFile[],
 ): Promise<{ files: File[]; failures: FileFailure[] }> {
   const results = await Promise.allSettled(
-    files.map((file) => {
-      try {
-        const made = Promise.resolve(file.data()).then((value) => toFile(file, value));
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const late = new Promise<never>((_, reject) => {
-          timer = setTimeout(
-            () => reject(new Error(`It took longer than ${fileSeconds} seconds.`)),
-            fileSeconds * 1000,
-          );
-        });
-        return Promise.race([made, late]).finally(() => clearTimeout(timer));
-      } catch (error) {
-        return Promise.reject(error);
-      }
+    files.map(async (file) => {
+      const made = Promise.resolve(file.data()).then((value) => toFile(file, value));
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const late = new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`It took longer than ${fileSeconds} seconds.`)),
+          fileSeconds * 1000,
+        );
+      });
+      return Promise.race([made, late]).finally(() => clearTimeout(timer));
     }),
   );
   const made: File[] = [];

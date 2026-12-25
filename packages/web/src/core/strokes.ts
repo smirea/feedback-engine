@@ -205,13 +205,7 @@ export function drawingBadgeRect(
   badgeSize: number,
 ): Frame | undefined {
   const center = drawingBadgeCenter(strokes, bounds, badgeSize);
-  if (!center) return undefined;
-  return {
-    x: center.x - badgeSize / 2,
-    y: center.y - badgeSize / 2,
-    width: badgeSize,
-    height: badgeSize,
-  };
+  return center && badgeRectAt(center, bounds, badgeSize);
 }
 
 /** Badge center for the `index`-th text-only Screen item, stepped right so multiple Screen notes never overlap. */
@@ -226,13 +220,7 @@ export function screenNoteBadgeCenter(index: number, bounds: Frame, badgeSize: n
 
 /** Square frame around the `index`-th text-only Screen item's badge. */
 export function screenNoteBadgeRect(index: number, bounds: Frame, badgeSize: number): Frame {
-  const center = screenNoteBadgeCenter(index, bounds, badgeSize);
-  return {
-    x: center.x - badgeSize / 2,
-    y: center.y - badgeSize / 2,
-    width: badgeSize,
-    height: badgeSize,
-  };
+  return badgeRectAt(screenNoteBadgeCenter(index, bounds, badgeSize), bounds, badgeSize);
 }
 
 /** Closest point on segment `(a, b)` to `point`. */

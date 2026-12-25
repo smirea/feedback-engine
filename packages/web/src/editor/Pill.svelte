@@ -6,7 +6,7 @@
 
 <!-- A click must not take focus from the field the user was typing in. -->
 <button
-  class="pill"
+  class="pill frosted"
   type="button"
   onmousedown={(event) => event.preventDefault()}
   onclick={onpress}
@@ -27,17 +27,7 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    border: 1px solid rgb(255 255 255 / 0.35);
-    border-radius: 999px;
     padding: 10px 18px 10px 14px;
-    background: rgb(40 40 44 / 0.72);
-    backdrop-filter: blur(18px) saturate(1.6);
-    -webkit-backdrop-filter: blur(18px) saturate(1.6);
-    box-shadow: 0 8px 28px rgb(0 0 0 / 0.28);
-    color: white;
-    font:
-      600 15px/1 system-ui,
-      sans-serif;
     /* The pill keeps its width while a countdown's digit changes. */
     font-variant-numeric: tabular-nums;
     cursor: pointer;
