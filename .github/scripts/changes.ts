@@ -2,6 +2,7 @@ import { $ } from "bun";
 import { appendFileSync } from "node:fs";
 import { extname } from "node:path";
 import { env } from "node:process";
+import { devDependencies } from "../../package.json";
 
 const { BASE_SHA: base, HEAD_SHA: head, EVENT_NAME: event, GITHUB_OUTPUT: output } = env;
 if (!head || !event || !output) throw new Error("Missing change detection environment");
@@ -26,4 +27,5 @@ const isSwift = (name: string) =>
   );
 const web = full || paths.some((name) => !isSwift(name));
 
-appendFileSync(output, `web=${web}\n`);
+// The browser suite's container image has to match the installed Playwright, so its tag comes from package.json.
+appendFileSync(output, `web=${web}\nplaywright=${devDependencies.playwright}\n`);
