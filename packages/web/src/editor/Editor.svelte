@@ -23,6 +23,7 @@
     type Point,
     type SavedWebhook,
     type Size,
+    type Stroke,
   } from "../core/index.ts";
   import { editorLayout } from "../core/editorLayout.ts";
   import type { Screen } from "../dom/capture.ts";
@@ -898,59 +899,9 @@
             viewBox="0 0 {capture.size.width} {capture.size.height}"
             aria-hidden="true"
           >
-            {#each view.items as item (item.id)}
-              {#if item.strokes.length}
-                <g>
-                  {#each item.strokes as stroke, index (index)}
-                    <path
-                      d={strokeSVGPath(stroke)}
-                      stroke="white"
-                      stroke-opacity={strokeCasingAlpha}
-                      stroke-width={strokeCasingWidth}
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                    />
-                  {/each}
-                  {#each item.strokes as stroke, index (index)}
-                    <path
-                      d={strokeSVGPath(stroke)}
-                      stroke={item.color}
-                      stroke-width={strokeWidth}
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                    />
-                  {/each}
-                </g>
-              {/if}
-            {/each}
-            {#each view.references as reference (reference.number)}
-              {#if reference.strokes.length}
-                <g>
-                  {#each reference.strokes as stroke, index (index)}
-                    <path
-                      d={strokeSVGPath(stroke)}
-                      stroke="white"
-                      stroke-opacity={strokeCasingAlpha}
-                      stroke-width={strokeCasingWidth}
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                    />
-                  {/each}
-                  {#each reference.strokes as stroke, index (index)}
-                    <path
-                      d={strokeSVGPath(stroke)}
-                      stroke={reference.color}
-                      stroke-width={strokeWidth}
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                    />
-                  {/each}
-                </g>
-              {/if}
-            {/each}
-            {#if !view.editing && view.strokes.length}
+            {#snippet inked(strokes: readonly Stroke[], color: string)}
               <g>
-                {#each view.strokes as stroke, index (index)}
+                {#each strokes as stroke, index (index)}
                   <path
                     d={strokeSVGPath(stroke)}
                     stroke="white"
@@ -960,16 +911,29 @@
                     stroke-linejoin="round"
                   />
                 {/each}
-                {#each view.strokes as stroke, index (index)}
+                {#each strokes as stroke, index (index)}
                   <path
                     d={strokeSVGPath(stroke)}
-                    stroke={view.activeColor}
+                    stroke={color}
                     stroke-width={strokeWidth}
                     stroke-linecap="round"
                     stroke-linejoin="round"
                   />
                 {/each}
               </g>
+            {/snippet}
+            {#each view.items as item (item.id)}
+              {#if item.strokes.length}
+                {@render inked(item.strokes, item.color)}
+              {/if}
+            {/each}
+            {#each view.references as reference (reference.number)}
+              {#if reference.strokes.length}
+                {@render inked(reference.strokes, reference.color)}
+              {/if}
+            {/each}
+            {#if !view.editing && view.strokes.length}
+              {@render inked(view.strokes, view.activeColor)}
             {/if}
             <g>
               <path
@@ -991,61 +955,42 @@
               />
             </g>
           </svg>
+          {#snippet badge(item: (typeof view.items)[number], position: string, label: string)}
+            {#if !view.isDrawing && !view.isReferencing}
+              <button
+                type="button"
+                class="drawing-badge"
+                class:active={item.id === view.editing?.id}
+                style="{position};--color:{item.color}"
+                aria-label="Edit item {item.number}, {label}"
+                onmousedown={(event) => event.preventDefault()}
+                onclick={(event) => {
+                  event.stopPropagation();
+                  act(() => session.editItem(item.id));
+                }}
+              >
+                <span>{item.number}</span>
+              </button>
+            {:else}
+              <span
+                class="drawing-badge inert"
+                class:active={item.id === view.editing?.id}
+                style="{position};--color:{item.color}"
+                aria-hidden="true"
+              >
+                <span>{item.number}</span>
+              </span>
+            {/if}
+          {/snippet}
           {#each view.items as item (item.id)}
             {#if item.pureDrawing && item.badgeCenter}
-              {#if !view.isDrawing && !view.isReferencing}
-                <button
-                  type="button"
-                  class="drawing-badge"
-                  class:active={item.id === view.editing?.id}
-                  style="left:{item.badgeCenter.x * scale}px;top:{item.badgeCenter.y *
-                    scale}px;--color:{item.color}"
-                  aria-label="Edit item {item.number}, drawing"
-                  onmousedown={(event) => event.preventDefault()}
-                  onclick={(event) => {
-                    event.stopPropagation();
-                    act(() => session.editItem(item.id));
-                  }}
-                >
-                  <span>{item.number}</span>
-                </button>
-              {:else}
-                <span
-                  class="drawing-badge inert"
-                  class:active={item.id === view.editing?.id}
-                  style="left:{item.badgeCenter.x * scale}px;top:{item.badgeCenter.y *
-                    scale}px;--color:{item.color}"
-                  aria-hidden="true"
-                >
-                  <span>{item.number}</span>
-                </span>
-              {/if}
+              {@render badge(
+                item,
+                `left:${item.badgeCenter.x * scale}px;top:${item.badgeCenter.y * scale}px`,
+                "drawing",
+              )}
             {:else if item.screenNoteIndex >= 0}
-              {#if !view.isDrawing && !view.isReferencing}
-                <button
-                  type="button"
-                  class="drawing-badge"
-                  class:active={item.id === view.editing?.id}
-                  style="left:{1 + item.screenNoteIndex * 22}px;top:1px;--color:{item.color}"
-                  aria-label="Edit item {item.number}, {item.title}"
-                  onmousedown={(event) => event.preventDefault()}
-                  onclick={(event) => {
-                    event.stopPropagation();
-                    act(() => session.editItem(item.id));
-                  }}
-                >
-                  <span>{item.number}</span>
-                </button>
-              {:else}
-                <span
-                  class="drawing-badge inert"
-                  class:active={item.id === view.editing?.id}
-                  style="left:{1 + item.screenNoteIndex * 22}px;top:1px;--color:{item.color}"
-                  aria-hidden="true"
-                >
-                  <span>{item.number}</span>
-                </span>
-              {/if}
+              {@render badge(item, `left:${1 + item.screenNoteIndex * 22}px;top:1px`, item.title)}
             {/if}
           {/each}
         </div>
@@ -1182,7 +1127,7 @@
           {#if view.referenceTarget}
             <button
               type="button"
-              class="round small"
+              class="round"
               aria-label="Select parent"
               disabled={!view.referenceParent}
               onclick={() => act(() => session.stepReference(view.referenceLevel + 1))}
@@ -1191,7 +1136,7 @@
             </button>
             <button
               type="button"
-              class="round small"
+              class="round"
               aria-label="Select child"
               disabled={view.referenceLevel === 0}
               onclick={() => act(() => session.stepReference(view.referenceLevel - 1))}
@@ -1586,8 +1531,8 @@
   .round {
     display: grid;
     place-items: center;
-    width: 36px;
-    height: 36px;
+    width: 30px;
+    height: 30px;
     border: 0;
     border-radius: 50%;
     background: #2c2c2e;
@@ -1620,11 +1565,6 @@
     width: 24px;
     height: 24px;
     stroke-width: 2;
-  }
-
-  .round.small {
-    width: 30px;
-    height: 30px;
   }
 
   svg:where(:not(.strokes)) {

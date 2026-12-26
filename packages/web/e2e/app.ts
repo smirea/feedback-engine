@@ -4,6 +4,7 @@ import pixelmatch from "pixelmatch";
 import { chromium, webkit, type Browser, type BrowserContext, type Page } from "playwright";
 import { PNG } from "pngjs";
 import env from "../../../env.ts";
+import type { FeedbackReport } from "../src/core/report.ts";
 
 export const root = join(import.meta.dir, "../../..");
 
@@ -82,22 +83,6 @@ export async function open(app: AppName, engine: EngineName, path: string): Prom
   return { page, context, errors };
 }
 
-export type Report = {
-  size: { width: number; height: number };
-  visible: { x: number; y: number; width: number; height: number };
-  nodes: {
-    id: number;
-    parent?: number;
-    layer: number;
-    kind: string;
-    name: string;
-    label?: string;
-    frame: { x: number; y: number; width: number; height: number };
-    source?: string;
-    data?: string;
-  }[];
-};
-
 /**
  * Captures the page the way the editor does, through the package's own modules as the dev server serves them to the
  * app, so the capture reads the same tags. Returns the report and the drawn screenshot as PNG bytes.
@@ -117,11 +102,11 @@ export async function capture(page: Page) {
     },
     join(root, "packages/web"),
   );
-  return { report: JSON.parse(json) as Report, image: Buffer.from(png.split(",")[1]!, "base64") };
+  return { report: JSON.parse(json) as FeedbackReport, image: Buffer.from(png.split(",")[1]!, "base64") };
 }
 
 /** The tree as indented titles, with each component's source. */
-export function outline(report: Report, layer?: number) {
+export function outline(report: FeedbackReport, layer?: number) {
   const depth = new Map<number, number>();
   return report.nodes
     .map((node) => {

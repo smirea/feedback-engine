@@ -118,19 +118,15 @@ export function runOnLightClick(event: MouseEvent | undefined, action: () => voi
     action();
     return;
   }
-  let ran = false;
   const host = root.host;
   const onHostClick = (bubbled: Event) => {
-    if (bubbled !== event || ran) return;
-    ran = true;
+    if (bubbled !== event) return;
     host.removeEventListener(event.type, onHostClick);
     action();
   };
   host.addEventListener(event.type, onHostClick);
   // Macrotask, not microtask: browsers drain microtasks between each listener in an event's bubble path.
-  setTimeout(() => {
-    if (!ran) host.removeEventListener(event.type, onHostClick);
-  }, 0);
+  setTimeout(() => host.removeEventListener(event.type, onHostClick), 0);
 }
 
 /**

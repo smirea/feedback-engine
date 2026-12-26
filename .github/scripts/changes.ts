@@ -25,12 +25,7 @@ const isSwift = (name: string) =>
   ["packages/ios/", "examples/todo-ios/", "Package.swift", "spec/fixtures/"].some((prefix) =>
     name.startsWith(prefix),
   );
-const common = full || paths.some((name) => name.startsWith(".github/"));
-const web = common || paths.some((name) => !isSwift(name));
-const swift = common || paths.some(isSwift);
+const web = full || paths.some((name) => !isSwift(name));
 
 // The browser suite's container image has to match the installed Playwright, so its tag comes from package.json.
-appendFileSync(
-  output,
-  `web=${web}\nswift=${swift}\nplaywright=${devDependencies.playwright}\n`,
-);
+appendFileSync(output, `web=${web}\nplaywright=${devDependencies.playwright}\n`);

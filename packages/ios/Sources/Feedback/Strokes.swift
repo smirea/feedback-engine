@@ -155,20 +155,12 @@ enum Strokes {
         return CGRect(x: center.x - badgeSize / 2, y: center.y - badgeSize / 2, width: badgeSize, height: badgeSize)
     }
 
-    /// Badge center for the `index`-th text-only Screen item, stepped right so multiple Screen notes never overlap.
-    static func screenNoteBadgeCenter(index: Int, within bounds: CGRect, badgeSize: CGFloat = CardLayout.badge) -> CGPoint {
-        let inset = badgeSize / 2 + 2
-        let x = bounds.minX + inset + CGFloat(index) * (badgeSize + 4)
-        return CGPoint(
-            x: clamp(x, low: bounds.minX + inset, high: bounds.maxX - inset),
-            y: clamp(bounds.minY + inset, low: bounds.minY + inset, high: bounds.maxY - inset)
-        )
-    }
-
-    /// Square frame around the `index`-th text-only Screen item's badge.
+    /// Square frame around the `index`-th text-only Screen item's badge, stepped right so multiple Screen notes never
+    /// overlap.
     static func screenNoteBadgeRect(index: Int, within bounds: CGRect, badgeSize: CGFloat = CardLayout.badge) -> CGRect {
-        let center = screenNoteBadgeCenter(index: index, within: bounds, badgeSize: badgeSize)
-        return CGRect(x: center.x - badgeSize / 2, y: center.y - badgeSize / 2, width: badgeSize, height: badgeSize)
+        let inset = badgeSize / 2 + 2
+        let center = CGPoint(x: bounds.minX + inset + CGFloat(index) * (badgeSize + 4), y: bounds.minY + inset)
+        return badgeRect(at: center, within: bounds, badgeSize: badgeSize)
     }
 
     /// Closest point on segment `(a, b)` to `point`.
