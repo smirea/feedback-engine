@@ -66,14 +66,15 @@ function render(input: unknown, depth: Depth): string | undefined {
   if (Array.isArray(object) || object instanceof Set) {
     const values = [...object];
     if (deep && values.length) return "[…]";
-    return `[${limited(values.map((entry) => render(entry, next(depth))).filter((text) => text !== undefined))}]`;
+    return `[${limited(values, (entry) => render(entry, next(depth)))}]`;
   }
   if (object instanceof Map) {
     if (deep && object.size) return "[…]";
-    const pairs = [...object].map(
+    const pairs = limited(
+      [...object],
       ([key, entry]) => `${render(key, next(depth)) ?? "…"}: ${render(entry, next(depth)) ?? "…"}`,
     );
-    return pairs.length ? `[${limited(pairs)}]` : "[:]";
+    return pairs ? `[${pairs}]` : "[:]";
   }
   const name = isPlain(object) ? "" : (object.constructor?.name ?? "");
   const [open, close] = name ? [`${name}(`, ")"] : ["{", "}"];
@@ -124,10 +125,16 @@ function isOpaque(object: object) {
   );
 }
 
-function limited(parts: string[]) {
-  return parts.length > maxElements
-    ? [...parts.slice(0, maxElements), `… ${parts.length - maxElements} more`].join(", ")
-    : parts.join(", ");
+/** Stops at the limit: an app's collections can hold thousands of elements, and describing them all freezes it. */
+function limited<T>(elements: T[], describe: (element: T) => string | undefined) {
+  const parts: string[] = [];
+  let read = 0;
+  while (parts.length < maxElements && read < elements.length) {
+    const part = describe(elements[read++]!);
+    if (part !== undefined) parts.push(part);
+  }
+  if (read < elements.length) parts.push(`… ${elements.length - read} more`);
+  return parts.join(", ");
 }
 
 /** Binary floating point turns 72.575 into 72.57477920000001, so floats keep 3 decimals, or 3 significant digits below 1, and switch to exponent notation where that would take more than 15 decimals. */

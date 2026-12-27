@@ -79,14 +79,14 @@ enum Describer {
             return render(some.value, depth: depth)
         case .collection, .set:
             if deep { return "[…]" }
-            return "[\(list(mirror.children.map(\.value), depth: depth.next))]"
+            return "[\(limited(mirror.children) { render($0.value, depth: depth.next) })]"
         case .dictionary:
             if deep { return "[…]" }
-            let pairs = mirror.children.map { pair -> String in
+            let pairs = limited(mirror.children) { pair in
                 let parts = Mirror(reflecting: pair.value).children.map { render($0.value, depth: depth.next) ?? "…" }
                 return parts.joined(separator: ": ")
             }
-            return pairs.isEmpty ? "[:]" : "[\(limited(pairs))]"
+            return pairs.isEmpty ? "[:]" : "[\(pairs)]"
         case .tuple:
             if deep { return "(…)" }
             let parts = mirror.children.compactMap { child -> String? in
@@ -129,13 +129,15 @@ enum Describer {
         return value
     }
 
-    private static func list(_ values: [Any], depth: Depth) -> String {
-        limited(values.compactMap { render($0, depth: depth) })
-    }
-
-    private static func limited(_ parts: [String]) -> String {
-        guard parts.count > maxElements else { return parts.joined(separator: ", ") }
-        return (parts.prefix(maxElements) + ["… \(parts.count - maxElements) more"]).joined(separator: ", ")
+    /// Stops at the limit: an app's collections can hold thousands of elements, and describing them all freezes it.
+    private static func limited(_ elements: Mirror.Children, describe: (Mirror.Child) -> String?) -> String {
+        var parts: [String] = []
+        var rest = elements[...]
+        while parts.count < maxElements, let element = rest.popFirst() {
+            if let part = describe(element) { parts.append(part) }
+        }
+        if !rest.isEmpty { parts.append("… \(rest.count) more") }
+        return parts.joined(separator: ", ")
     }
 
     /// Binary floating point turns 72.575 into 72.57477920000001, so floats keep 3 decimals, or 3 significant
