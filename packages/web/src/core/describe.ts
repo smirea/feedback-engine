@@ -64,14 +64,15 @@ function render(input: unknown, depth: Depth): string | undefined {
   if (object instanceof Error) return `${object.name}(${JSON.stringify(object.message)})`;
   const deep = depth.level >= depth.max;
   if (Array.isArray(object) || object instanceof Set) {
-    const values = [...object];
-    if (deep && values.length) return "[…]";
-    return `[${limited(values, (entry) => render(entry, next(depth)))}]`;
+    const size = Array.isArray(object) ? object.length : object.size;
+    if (deep && size) return "[…]";
+    return `[${limited(object, size, (entry) => render(entry, next(depth)))}]`;
   }
   if (object instanceof Map) {
     if (deep && object.size) return "[…]";
     const pairs = limited(
-      [...object],
+      object,
+      object.size,
       ([key, entry]) => `${render(key, next(depth)) ?? "…"}: ${render(entry, next(depth)) ?? "…"}`,
     );
     return pairs ? `[${pairs}]` : "[:]";
@@ -126,14 +127,20 @@ function isOpaque(object: object) {
 }
 
 /** Stops at the limit: an app's collections can hold thousands of elements, and describing them all freezes it. */
-function limited<T>(elements: T[], describe: (element: T) => string | undefined) {
+function limited<T>(
+  elements: Iterable<T>,
+  size: number,
+  describe: (element: T) => string | undefined,
+) {
   const parts: string[] = [];
-  let read = 0;
-  while (parts.length < maxElements && read < elements.length) {
-    const part = describe(elements[read++]!);
-    if (part !== undefined) parts.push(part);
-  }
-  if (read < elements.length) parts.push(`… ${elements.length - read} more`);
+  let unread = size;
+  if (size)
+    for (const element of elements) {
+      const part = describe(element);
+      if (part !== undefined) parts.push(part);
+      if (!--unread || parts.length === maxElements) break;
+    }
+  if (unread) parts.push(`… ${unread} more`);
   return parts.join(", ");
 }
 

@@ -665,6 +665,22 @@ test("nesting stops after 3 levels, lists after 10 elements, and the whole descr
   expect(long.endsWith("x… (truncated)")).toBe(true);
 });
 
+test("only the elements that are shown are read", () => {
+  const entries = Array.from({ length: 5000 }, (_, index) => index);
+  const unreadable = [...entries];
+  Object.defineProperty(unreadable, 10, {
+    get() {
+      throw new Error("read past the limit");
+    },
+  });
+  const shown = "[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, … 4990 more]";
+  expect(describe({ n: unreadable })).toBe(`n: ${shown}`);
+  expect(describe({ n: new Set(entries) })).toBe(`n: ${shown}`);
+  expect(describe({ n: new Map(entries.map((entry) => [entry, entry])) })).toBe(
+    "n: [0: 0, 1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 6: 6, 7: 7, 8: 8, 9: 9, … 4990 more]",
+  );
+});
+
 test("the shared fixture gives the same answers as on iOS", () => {
   const nodes = fixture.nodes as Node[];
   const capture: Capture = { ...fixture, nodes, date: new Date(fixture.captured) };
