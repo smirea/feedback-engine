@@ -64,16 +64,18 @@ function render(input: unknown, depth: Depth): string | undefined {
   if (object instanceof Error) return `${object.name}(${JSON.stringify(object.message)})`;
   const deep = depth.level >= depth.max;
   if (Array.isArray(object) || object instanceof Set) {
-    const values = [...object];
-    if (deep && values.length) return "[…]";
-    return `[${limited(values.map((entry) => render(entry, next(depth))).filter((text) => text !== undefined))}]`;
+    const size = Array.isArray(object) ? object.length : object.size;
+    if (deep && size) return "[…]";
+    return `[${limited(object, size, (entry) => render(entry, next(depth)))}]`;
   }
   if (object instanceof Map) {
     if (deep && object.size) return "[…]";
-    const pairs = [...object].map(
+    const pairs = limited(
+      object,
+      object.size,
       ([key, entry]) => `${render(key, next(depth)) ?? "…"}: ${render(entry, next(depth)) ?? "…"}`,
     );
-    return pairs.length ? `[${limited(pairs)}]` : "[:]";
+    return pairs ? `[${pairs}]` : "[:]";
   }
   const name = isPlain(object) ? "" : (object.constructor?.name ?? "");
   const [open, close] = name ? [`${name}(`, ")"] : ["{", "}"];
@@ -124,10 +126,22 @@ function isOpaque(object: object) {
   );
 }
 
-function limited(parts: string[]) {
-  return parts.length > maxElements
-    ? [...parts.slice(0, maxElements), `… ${parts.length - maxElements} more`].join(", ")
-    : parts.join(", ");
+/** Stops at the limit: an app's collections can hold thousands of elements, and describing them all freezes it. */
+function limited<T>(
+  elements: Iterable<T>,
+  size: number,
+  describe: (element: T) => string | undefined,
+) {
+  const parts: string[] = [];
+  let unread = size;
+  if (size)
+    for (const element of elements) {
+      const part = describe(element);
+      if (part !== undefined) parts.push(part);
+      if (!--unread || parts.length === maxElements) break;
+    }
+  if (unread) parts.push(`… ${unread} more`);
+  return parts.join(", ");
 }
 
 /** Binary floating point turns 72.575 into 72.57477920000001, so floats keep 3 decimals, or 3 significant digits below 1, and switch to exponent notation where that would take more than 15 decimals. */

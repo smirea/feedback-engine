@@ -565,6 +565,20 @@ private enum Phase {
     case resting(Double)
 }
 
+private final class Reads: FeedbackRepresentable {
+    var count = 0
+    var feedbackValue: Any {
+        count += 1
+        return count
+    }
+}
+
+@Test func onlyTheElementsThatAreShownAreRead() {
+    let reads = Reads()
+    #expect(Describer.describe(Array(repeating: reads, count: 5000)) == "[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, … 4990 more]")
+    #expect(reads.count == 10)
+}
+
 @Test func nestedValuesStayReadableAndBounded() {
     let link = Link()
     link.next = link
