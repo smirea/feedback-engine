@@ -1,5 +1,11 @@
 # @stefan.inc/feedback-engine
 
+## 1.17.4
+
+### Patch Changes
+
+- f54779b: Opening the editor no longer freezes an app whose components hold large collections. Only the ten elements that a report shows are read.
+
 ## 1.17.3
 
 ### Patch Changes
